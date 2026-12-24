@@ -28,6 +28,9 @@ const (
 	maxASRStreamChunkBytes = 64 << 10
 	maxASRStreamSessions   = 8
 	asrStreamIdleTTL       = 2 * time.Minute
+	// 流式分段会因边界丢失/多出个别字；≤20s 的音频在 finish 时整段重识别一次，
+	// 让最终文本与离线结果对齐；更长的音频保留流式分段结果，避免停止后长时间等待。
+	maxASRStreamRefineSeconds = 20
 )
 
 var (
@@ -260,23 +263,41 @@ func (s *asrStreamSession) finish(ctx context.Context) (string, error) {
 	if s.closed {
 		return "", errASRStreamClosed
 	}
-	segs, err := s.stream.Flush()
-	if err != nil {
-		return "", err
-	}
-	if err := s.transcribeSegmentsLocked(ctx, segs); err != nil {
-		return "", err
-	}
-	// VAD 漏检兜底：如果整个会话没有任何已出文本，但音频有能量，则停止时整段识别一次
-	// （go 后端会复用 LongTranscriber 的分段/VAD；≤60s 内存可控）。纯静音不触发。
-	if len(s.parts) == 0 && pcm16HasEnergy(s.pcm) {
+	refine := s.total <= maxASRStreamRefineSeconds*16000 && pcm16HasEnergy(s.pcm)
+	if refine {
+		// 仍调用 Flush 关闭流状态；其分段结果由整段校正在最终文本上覆盖。
+		if _, err := s.stream.Flush(); err != nil {
+			return "", err
+		}
 		text, err := s.b.transcribeContext(ctx, s.pcm, audioFormat{Rate: 16000, Width: 2, Channels: 1})
+		if err != nil {
+			if len(s.parts) == 0 {
+				return "", err
+			}
+			log.Printf("ASR stream final refinement failed, keep streamed text: %v", err)
+		} else if strings.TrimSpace(text) != "" {
+			s.parts = []string{text}
+			s.text = joinASRStreamTexts(s.parts)
+		}
+	} else {
+		segs, err := s.stream.Flush()
 		if err != nil {
 			return "", err
 		}
-		if strings.TrimSpace(text) != "" {
-			s.parts = append(s.parts, text)
-			s.text = joinASRStreamTexts(s.parts)
+		if err := s.transcribeSegmentsLocked(ctx, segs); err != nil {
+			return "", err
+		}
+		// VAD 漏检兜底：如果整个会话没有任何已出文本，但音频有能量，则停止时整段识别一次
+		// （go 后端会复用 LongTranscriber 的分段/VAD；≤60s 内存可控）。纯静音不触发。
+		if len(s.parts) == 0 && pcm16HasEnergy(s.pcm) {
+			text, err := s.b.transcribeContext(ctx, s.pcm, audioFormat{Rate: 16000, Width: 2, Channels: 1})
+			if err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(text) != "" {
+				s.parts = append(s.parts, text)
+				s.text = joinASRStreamTexts(s.parts)
+			}
 		}
 	}
 	s.closed = true

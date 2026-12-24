@@ -3,7 +3,7 @@
 本目录是 `cmd/wyoming-bridge` 的 N150 落地材料：systemd 示例、构建/并排安装、模型目录、
 并行验证、切换与回滚步骤。
 
-> **当前状态（2026-12-25）**：N150 生产端口 10300/7860 已切纯 Go SIMD 试运行（MeloTTS + SenseVoice int8 + VAD 同一进程），Python 两服务保留作回滚；unit 保留 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`。最近完整 Wyoming 复测（第 18 阶段，新 SIMD `093b9fb3…4080` / default `7fd031d4…c436`）：TTS 短句 0.211s / v00 0.760s（RTF≈0.744）/ 流式 0.896s；ASR 0.834 / 4.991 / 14.361s；FAILURES 0；峰值 RSS 2.673GB。备份 `wyoming-bridge-simd-fa18ca79`、`wyoming-bridge-default-69bd47bd`、`wyoming-bridge.service.before-stage18`。当前为试运行，正式质量/稳定性验收仍需继续；已知限制与最新二进制 SHA 见仓库根目录当前状态与本地忽略的 `docs/LOCAL_ENV.local.md`。
+> **当前状态（2026-12-25）**：N150 生产端口 10300/7860 已切纯 Go SIMD 试运行（MeloTTS + SenseVoice int8 + VAD 同一进程），Python 两服务保留作回滚；unit 保留 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`。最近完整 Wyoming 复测（第 19 阶段，新 SIMD `3b878235…543d` / default `545add65…97d1`）：TTS 短句 0.229s / v00 0.751s（RTF≈0.735）/ 流式 0.863s；ASR 0.783 / 4.879 / 14.386s；FAILURES 0；峰值 RSS 2.630GB。备份 `wyoming-bridge-simd-093b9fb3`、`wyoming-bridge-default-7fd031d4`、`wyoming-bridge.service.before-stage19`。当前为试运行，正式质量/稳定性验收仍需继续；已知限制与最新二进制 SHA 见仓库根目录当前状态与本地忽略的 `docs/LOCAL_ENV.local.md`。
 >
 > **占位符约定**：仓库文档中的 `$N150_HOST`、`$N150_USER`、`$LOCAL_REPO`、`$LOCAL_WORK`、`$OLD_BRIDGE`、`$N150_BACKUP` 都是占位符；真实内网 IP、SSH 命令和本地路径保存在 git 忽略的 `docs/LOCAL_ENV.local.md`，不要提交。历史阶段章节（§5 及之后）保留为记录，若与本节冲突以本节为准。
 

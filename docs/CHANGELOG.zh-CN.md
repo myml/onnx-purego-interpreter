@@ -4,6 +4,13 @@
 
 > 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms；第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限、安全小优化预期 <1–2%；N150 最新仍 `4eee82f6…`，v00 1.317s、仍约 1.3x 实时，不要写已实时；不做 INT8/量化/汇编）、剩余非 same-shape binary（2.6ms/0.6% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
 
+## 2026-12-25（第十九阶段：流式 ASR finish 短/中音频整段校正）
+
+- 流式分段会因边界丢/多字（13.6s 实测 67 vs 离线 66）；`asrStreamSession.finish` 对 ≤20s 且 RMS≥0.001 的音频整段重识别一次，最终文本对齐离线；>20s 保留流式分段结果，避免停止后长时间等待；整段校正失败时保留已有流式文本。
+- 验证：默认+SIMD 全量测试通过；生产部署 SIMD `3b878235…543d` / default `545add65…97d1`；流式实测：静音返回空；2s → `开饭时间`（4 字）；13.6s 流中 first_text≈1.30s，finish 总耗时≈9.90s，最终 66 字与离线一致；页面无硬编码 IP。生产完整 Wyoming 复测见部署记录。
+- 备份：`wyoming-bridge-simd-093b9fb3`、`wyoming-bridge-default-7fd031d4`、`wyoming-bridge.service.before-stage19`。
+
+
 ## 2026-12-25（第十八阶段：文档脱敏/统一、CI 基准门禁、ASR VAD 流式会话与资源保护）
 
 - **文档/隐私**：新增 git 忽略的 `docs/LOCAL_ENV.local.md` 保存真实内网 IP、SSH 命令、本地路径、生产 SHA/备份；仓库文档统一占位符 `$N150_HOST`/`$N150_USER`/`$LOCAL_REPO` 等；Web UI 页脚改为 `window.location.hostname` 动态显示，移除硬编码 IP。清理 README/部署/包 README 中过时的“未切生产/不写汇编/未实时/no-go”等阶段结论，统一指向当前状态与 CHANGELOG（历史细节保留在 CHANGELOG 和部署历史章节）。
