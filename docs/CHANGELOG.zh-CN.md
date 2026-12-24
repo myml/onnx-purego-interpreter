@@ -2,7 +2,41 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、新默认二进制 N150 实测、新二进制并发/混合复测、完整单二进制非 WAV 上传、TTS 性能（N150 v00 仍约 1.9x 实时）与剩余热点、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)。
+> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 N150 实测、最新二进制并发/混合复测（上一版已测）、完整单二进制非 WAV 上传、TTS 性能（N150 v00 仍约 1.7x 实时）与剩余热点、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)。当前与现网 Python 同模型对比 Python TTS/ASR 均更快；建议 TTS no-go、ASR 有条件 go、不整体切双 go；未切生产、未做生产切换/回滚演练。
+
+## 2026-12-24（第七阶段收尾：TTS 1×1 conv 接入 tap、ASR ctc_lo 列块流水、opset 18 第六批、N150 最新预览/Python 对比/go-no-go）
+
+### TTS 第六阶段：1×1 conv 接入 tap（已落地）
+
+- `K=1/stride=1/pad=0/outL==L/group=1` 且 `SIMDEnabled() && TiledGEMMEnabled()` 的 float32 dense conv1d 走 `conv1dF32K1TapGemm`（`conv1dK1TapEnabled` 默认 true）：直接使用输入 `[C,L]`，无 im2col、无 B panel、无权重打包；`L%8!=0` 仅在 worker 私有 scratch 中补零到 8 的倍数再裁回；无新增公开 `KernelConfig` 字段。
+- 行尾统一 4/2/1 行（4x16/4x8/4x4、2x16/2x8/2x4、1x16/1x8/1x4）；4 列 128-bit 窄尾由 `conv1dTapNarrowTailsEnabled` 控制，**默认 false**（本机略慢约 4%；N150 可构建前置 true 做 A/B）；并行阈值改为包内变量 `conv1dParallelMinWork=500000`。**6x16 试验本机慢约 9%，已移除；2x32 / 4x32 试验未采用。**
+- 本机串行最新（与 ORT 零噪声）：v00 `你好世界。` **默认 3.53–3.76s / SIMD 564–584ms，min 564 / 中位约 576**（上阶段 541–585ms，噪声内持平；maxAbs 默认 8.77e-6 / SIMD **3.6992e-6**）；`。` **SIMD 186.5–196.4ms，min 186.5 / 中位 192.4**（上阶段 200–221ms，约 −5～7%；maxAbs **7.74e-8**；默认未单列，阶段六默认 1.01–1.15s 供参考）；`a。` **SIMD 187.3–215.2ms、默认 1.227–1.247s**（maxAbs **7.31e-8**）。
+- 相对最初：v00 SIMD 47.3s→0.56s 约 **84x**，短句 11.7s→0.19s 约 **61x**；相对阶段六：v00 噪声内持平（**本机未再提升**），短句约 −5～7%。当前热点：`conv1dTap4x16F32` 66.45% flat / 81.58% cum、`StoreSlice` 11.18%、Broadcast 4.61%、addBias 3.29%、Pad 1.32%、Load 1.32%、4x8 0.66%、microKernel 0.66%、ConvTranspose ~1.3%；平均 2.70 核（N150 2.74，几乎一致）。剩余方向：5x16（10 累加器+2B+1A）、K=1 无内层循环专用内核、非 conv（ConvTranspose/pad/binary）与低 OC 层列块并行；**N150 仍有约 1.7x 实时差距**。
+
+### ASR 第四阶段：`ctc_lo` 列块流水打包 + 1 行尾部 SIMD（已落地）
+
+- `ctc_lo` 等大 B（>1MB）按列块流水打包：每块 ≤512KB，缓冲来自 `sync.Pool` 复用，**不分配 12.8MB**；每块打包一次、所有行组任务复用；普通层整块打包上限 4MB→**1MB**；完整 16 列面板走 SIMD，末尾 0–15 列（`ctc_lo` 15 列）纯 Go 补齐。
+- 尾部 1/2/3 行改用 1 行 SIMD 内核 `matmulIntegerSIMD1Uint8`（`m<4` 仍纯 Go）；`binaryOp`/Cast 分配优化**未改**（上限约 3–5%，风险/收益不划算）；int8 signed 仍纯 Go。
+- 本机 clean SIMD：2s **0.319/0.336s**（RTF 0.160/0.168）、13.6s **1.679s**（RTF≈0.123）、13.6s 分段 **1.825s / 2.687GB**；默认 2s 0.604/0.636s、13.6s 3.616s；文本 `开饭时间`/66 rune 逐字一致；VmHWM after_13s **3,225,300kB**（≤阶段六）、after_2s **1,400,900kB**、after_load **967,196kB**；TotalAlloc 同量级；相对阶段六 SIMD 再降 8–12%。
+- profile：`matmulIntegerSIMD4Uint8` **53.9% flat / 58.4% cum**（已含 `ctc_lo`）；尾部/纯 Go 4 行已从 top 消失；剩余 int8 signed SIMD 未实现、binary/DynamicQuantize 各约 5%；**建议 ASR 到此收尾**。默认+SIMD `stt/sensevoice`、`stt/vad`、`internal/ops`、race 全部通过（共享树与干净快照，ASR agent 报告；详见 `stt/sensevoice/PERF.md`，本次未改）。
+
+### opset 18 第六批（已落地）
+
+- `Resize` **`half_pixel_symmetric`**（Resize-19）：v18 及更早显式版本报错，analysis 为版本冲突；与 stretch / keep_aspect_ratio / scales / axes / nearest / linear / cubic / antialias / exclude_outside / tf_crop 组合，数值对齐 ORT/Reference；`half_pixel_symmetric` 不再产生 warning；测试 `TestResizeHalfPixelSymmetricOpset19`（`resize18_test.go`）。
+- `BitwiseAnd` / `BitwiseOr` / `BitwiseXor` / `BitwiseNot`：扩展全部 8 个整型（int8/int16/int32/int64/uint8/uint16/uint32/uint64）；浮点类型报错、操作数类型不匹配明确报错；**Bitwise 广播仍未实现、`BitShift` 仍仅 uint8**；测试 `bitwise_types_test.go`（`TestBitwiseTypeMatrix`）、analysis 版本冲突测试。
+- 剩余：Resize nearest tie、Cast f16/bf16/uint16 等、Scatter/GroupNorm、ConvTranspose auto_pad/output_shape、Bitwise 广播、BitShift 非 uint8、版本化注册/矩阵等。
+
+### N150 第七阶段最新预览、与现网 Python 对比、go/no-go
+
+- **最新预览**（非生产，已结束）：最新 `wyoming-bridge-simd` SHA `1b49cb35…2fac51`（同轮默认 `23c6f05e…5607`，本轮未单独实测）；`GOMEMLIMIT=3GiB GOMAXPROCS=4`、11300/17860 + 独立 settings；现网 10300/7860、三服务、settings 未动；预览停止、端口关闭。结果：TTS `。` **0.506s**、v00 **1.753s**（1.022s 音频，**RTF≈1.72**，仍约 1.7x 实时；上一版 1.915s，约 −8.5%）、流式 **1.855s**（上一版 2.314s）；ASR 2s **0.979s**（RTF 0.490）、13.6s **6.141s**（0.452）、42s **20.563s**（0.490），2s/13.6s/42s 文本全匹配（42s 3× 标准文案逐字一致），FAILURES 0；峰值 RSS：TTS v00 后 1.996GB、流式后 2.402GB、13.6s 后 3.122GB、42s 后 **3.412GB**；无 OOM；生产 HTTP 200/服务 active。
+- **与现网 Python 对比（同一模型，已核实）**：Python `melo-tts-api` 的 `MODEL_DIR=/opt/light-tts/models/vits-melo-tts-zh_en` 加载同一 `model.onnx`（sha256 `bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d`，与 Go 本地 `tts-model` 相同）；Python 用 sherpa-onnx C++/ORT（`MELO_THREADS=4`），Go 用纯 Go ONNX + Go FST/lexicon；**不是不同模型**。N150 Python TTS `。` **0.179s**、v00 **0.696s（RTF≈0.68）**；Go 最新 0.506/1.753s 约慢 **2.8x/2.5x**。Python ASR：2s 首次 **2.834s**（含懒加载；`开放时间`）、13.6s **1.429s**、42s **4.729s**（RTF≈0.11）；Go int8 ONNX 与 Python FunASR（PyTorch）同模型家族但精度/运行时不同，Go 2s **0.979s**（`开饭时间`）、13.6s **6.141s**、42s **20.563s**。**结论：当前 Python 生产版 TTS/ASR 均比纯 Go 快；纯 Go 功能已完整但 TTS 未实时、ASR 慢于 FunASR；ASR 切前须语料回归。**
+- **并发/默认/混合（上一版二进制 `2c1af85b…` / `4d9e754c…`，非最新；最新未重复）**：SIMD 并发 2 TTS+2 ASR（TTS 短 1.026s、v00 stream 4.047s、ASR 2s 4.473/2.301s，墙钟 4.476s，VmHWM 2.3947GB，avail 4.5703GB）；42s ASR+短 TTS（18.654s/0.906s，HWM 3.0447GB，avail 3.9288GB）；默认构建（TTS 短 2.144s、v00 8.231s、ASR 2s 1.534s、42s 33.260s，HWM 3.4059GB，avail 3.6177GB）；混合 go TTS+http ASR（TTS 0.644s/ASR 0.551s，`开放时间`）、http TTS+go ASR（TTS 0.200s/ASR 1.925s，`开饭时间`）；均无 OOM/协议 bug；详细在 deploy §5.1 与 `/root/n150/work/n150-concurrency-phase6.md`。更早 `8d7e…`/`0c5a…` 为历史。
+- **go/no-go 建议（tts-analysis）**：**不整体切双 go；ASR 有条件 go（建议先混合 `-tts-backend=http -asr-backend=go`；前提：生产语料 CER/WER/关键词回归、保留 FunASR 与回滚、VAD/≤10s、MemoryHigh/MemoryMax、切换/回滚演练、多路 42s/高并发验证）；TTS no-go（保留现网 Python，等 RTF≈1.0 以内再评估）。** 回滚触发条件：OOM/重启循环、ASR 文本回归失败、TTS 超时/体验下降、available 持续 <1GB、settings 被修改。**当前未切生产、未做生产切换/回滚演练。**
+
+### 测试与文档（第七阶段）
+
+- 默认+SIMD 全量 `go test ./...` 均 exit 0（本轮实测；STT 默认约 26.15s / SIMD 约 8.51s）；`go vet ./...`、`go build ./...`、`git diff --check` 通过；`stt/sensevoice`/`stt/vad`/`internal/ops`/race 在默认+SIMD 通过（ASR agent 报告，见 PERF.md）。
+- 文档同步：`README.md`（TTS 第六阶段/tap K1、ASR 第四阶段、opset 第六批、N150 第七阶段、Python 对比、并发/默认/混合标注、go/no-go、测试）；`tts/melotts/README.md`（性能表/K1 tap/热点/N150/Python 对比）；`docs/MODEL_SPECIALIZATIONS.zh-CN.md`（tap K1、ASR ctc_lo 列块/1 行尾部、新数值、未采用实验、go/no-go）；`Operators.md`（Resize `half_pixel_symmetric`、Bitwise 8 整型、MatMulInteger 第四阶段；统计 198/✅165/❌33/Test ✅124 不变）；`cmd/wyoming-bridge/deploy/README.md`（§5.1 最新预览、上一版并发、Python 对比、§6/§7/§8）；本 CHANGELOG。旧阶段数值保留为历史并标注；本轮未改源码/其它包 README（`stt/sensevoice/README.md`、`PERF.md` 由 ASR agent 更新）；未 commit。
 
 ## 2026-12-24（第六阶段收尾：TTS tap 融合 conv1d、ASR uint8 SIMD、N150 新预览/并发混合、opset 18 第五批）
 

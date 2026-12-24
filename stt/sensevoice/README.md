@@ -298,6 +298,23 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
     二进制并复测（上一版 N150 预览 2 s 1.399 s、13.6 s 8.836 s、42 s 28.665 s；本机 SIMD 相对
     默认约 1.7–1.9×，N150 预计同向受益，但**未实测**）。int8(signed) SIMD 未实现（模型 A/B
     为 uint8）；纯 Go 真寄存器分块/8 行草稿 microbench 更慢，未采用。
+- **ASR 收尾优化（2026-12-24 19:33，见 PERF.md G 节）**：
+  - `ctc_lo`（B=12.8 MB）改为**按列块流水打包**（每块 ≤512 KB，复用 pool；不分配 12.8 MB，
+    HWM 不增；末尾 15 列纯 Go 补齐）；尾部 1/2/3 行改用 1 行 SIMD 内核；普通层整块打包上限
+    降为 1 MB。`binaryOp`/`Cast` 分配优化未改（可选、收益有限）。
+  - 干净快照 `TestPerfMetrics/int8`（`GOMEMLIMIT=3GiB`，clean）：
+    - **SIMD：2 s 0.319/0.336 s（RTF 0.160/0.168）、13.6 s 1.679 s（RTF 0.123）**；
+      相对 phase 6 SIMD（0.354/0.364 s、1.911 s）再降约 8–12%；相对 phase 5 基线 13.6 s 约 2.1×。
+    - 默认：2 s 0.604/0.636 s、13.6 s 3.616 s（纯 Go 无变化，噪声内）。
+    - VmHWM：SIMD after_13s **3,225,300 kB（<3.23 GB，且 ≤phase6 3,227,404 kB）**；
+      after_2s 1,400,900 kB；after_load 967,196 kB；长音频分段 13.6 s：SIMD **1.825 s
+      （RTF 0.134）/ 2687.0 MB**，默认 3.675 s / 2656.4 MB；文本逐字一致；42 s 未重测。
+  - 测试：共享工作树（含协作者 WIP）默认/SIMD 全量 `stt/sensevoice`、`stt/vad`、`internal/ops`
+    均 PASS（默认 46.457/1.470/0.639 s；SIMD 12.251/1.075/1.133 s，`GOMEMLIMIT=6GiB`）；
+    干净快照默认/SIMD 全量、targeted `-race` 均 PASS。
+  - N150：最近预览 2 s 1.068 s、13.6 s 6.757 s、42 s 21.103 s；本次本机 SIMD 再降 8–12%，
+    需重建 `GOEXPERIMENT=simd` 二进制后由 lead 复测（预计 2 s ≈0.95–1.0 s、13.6 s ≈6.0–6.2 s、
+    42 s ≈19 s，仅推算未实测）；未操作 N150。
 - **长音频分段（本机 int8，`GOMEMLIMIT=3GiB`；2026-12-24 18:10–18:15 实测，优化前）**：
   - 13.6 s → 2 段（7.68 s + 5.92 s）：**13.96 s / 峰值 RSS 2.68 GB**（整段 int8 为 12.97 s / 3.23 GB）；
     文本与整段基线一致。
@@ -348,8 +365,13 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
     （SIMD 与基线持平，+≤2.4 MB 噪声）。
   - 长音频分段 13.6 s：默认 3.726 s / 2628.4 MB，SIMD 2.073 s / 2681.2 MB，文本一致；
     `voice-api`/`wyoming-bridge` 2 s 烟测默认/SIMD 均 PASS（`开饭时间`，1.09 GB）。
-  - 此前（18:15/18:45）的 VAD、长音频 13.6 s/42 s 分段、int8 内核验证保留；42 s 本次未重测；
-    fp32 `TestPerfMetrics`/benchmark 仍未跑。详见 PERF.md F 节与验证追加。
+  - **收尾优化（19:33）**：`ctc_lo` 列块流水打包（≤512 KB 缓冲）+ 尾部 1 行 SIMD；干净快照
+    默认/SIMD 全量测试、targeted `-race` 均 PASS；共享工作树（含协作者 WIP）默认/SIMD 全量
+    `stt/sensevoice`/`stt/vad`/`internal/ops` 亦 PASS（`GOMEMLIMIT=6GiB`）。clean SIMD
+    `TestPerfMetrics/int8`：2 s 0.319/0.336 s、13.6 s 1.679 s；VmHWM after_13s 3,225,300 kB
+    （<3.23 GB）；长音频分段 1.825 s / 2687.0 MB；文本 `开饭时间`/66 rune 一致。42 s 未重测。
+  - 此前（18:15/18:45/19:05）的 VAD、长音频 13.6 s/42 s 分段、int8 内核验证保留；42 s 本次
+    未重测；fp32 `TestPerfMetrics`/benchmark 仍未跑。详见 PERF.md G 节与验证追加。
 
 ## 集成建议（N150）
 

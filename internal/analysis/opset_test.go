@@ -415,6 +415,7 @@ func TestUsageConflicts(t *testing.T) {
 		{name: "Resize18_keep_aspect_not_larger", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"keep_aspect_ratio_policy": testString("not_larger")}, inputs: []string{"x", "", "sizes"}, nOut: 1},
 		{name: "Resize18_exclude_outside", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"exclude_outside": testInt(1)}, inputs: []string{"x", "", "scales"}, nOut: 1},
 		{name: "Resize18_tf_crop_and_resize", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"coordinate_transformation_mode": testString("tf_crop_and_resize")}, inputs: []string{"x", "roi", "", "sizes"}, nOut: 1},
+		{name: "Resize19_half_pixel_symmetric", op: "Resize", version: 19, attrs: map[string]ir.AttrValue{"coordinate_transformation_mode": testString("half_pixel_symmetric")}, inputs: []string{"x", "", "scales"}, nOut: 1},
 
 		// 属性/输入迁移矛盾：error。
 		{name: "ReduceMax18_axes_attr", op: "ReduceMax", version: 18, attrs: map[string]ir.AttrValue{"axes": testInts(1)}, inputs: []string{"x"}, nOut: 1, wantErr: "opset/usage-conflict"},
@@ -438,6 +439,7 @@ func TestUsageConflicts(t *testing.T) {
 		{name: "Resize10_coord_attr", op: "Resize", version: 10, attrs: map[string]ir.AttrValue{"coordinate_transformation_mode": testString("half_pixel")}, inputs: []string{"x", "scales"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Resize10_roi_input", op: "Resize", version: 10, inputs: []string{"x", "roi", "scales"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Resize17_axes_attr", op: "Resize", version: 17, attrs: map[string]ir.AttrValue{"axes": testInts(2, 3)}, inputs: []string{"x", "", "scales", "sizes"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "Resize18_half_pixel_symmetric", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"coordinate_transformation_mode": testString("half_pixel_symmetric")}, inputs: []string{"x", "", "scales"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Reshape13_allowzero", op: "Reshape", version: 13, attrs: map[string]ir.AttrValue{"allowzero": testInt(0)}, inputs: []string{"x", "shape"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Clip18_min_attr", op: "Clip", version: 18, attrs: map[string]ir.AttrValue{"min": testInt(0)}, inputs: []string{"x"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Clip10_min_input", op: "Clip", version: 10, inputs: []string{"x", "min"}, nOut: 1, wantErr: "opset/usage-conflict"},
@@ -446,7 +448,6 @@ func TestUsageConflicts(t *testing.T) {
 
 		// 合法但当前实现未覆盖/运行时会显式报错的组合：warning（不是 error）。
 		{name: "Resize18_nearest_antialias", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"mode": testString("nearest"), "antialias": testInt(1)}, inputs: []string{"x", "", "scales"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
-		{name: "Resize18_half_pixel_symmetric", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"coordinate_transformation_mode": testString("half_pixel_symmetric")}, inputs: []string{"x", "", "scales"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
 		{name: "Softmax11_default_axis", op: "Softmax", version: 11, inputs: []string{"x"}, nOut: 1, wantWarn: "opset/legacy-softmax-default"},
 	}
 

@@ -185,59 +185,108 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
 - 两次验证都先加载两个模型再串行调用；ASR 第二次仍正常，未发现初始化顺序/并发问题（bridge 与
   `stt/sensevoice`、`tts/melotts` 内部均串行化 Session）。
 - 本机是 AMD Zen5，N150 是 4×Gracemont；N150 的实测见 §5.1。
-- 参考（第六阶段最新值）：本机单 TTS `"。"` SIMD 200ms min / 217ms 中位（默认 1.01–1.15s）；v00 SIMD 541ms min / 560ms 中位（默认 3.82–4.00s）；ASR int8 SIMD 2s 0.354/0.364s、13.6s 整段 1.911s（默认 2s 0.605/0.612s、13.6s 3.437s；见 `tts/melotts/README.md` 与 `stt/sensevoice/PERF.md`）。上表联合烟测采集于 VAD/ConvTranspose 与后续优化之前的阶段，耗时偏保守。
+- 参考（第七阶段最新值）：本机单 TTS `"。"` SIMD **186.5–196.4ms，min 186.5 / 中位 192.4**（默认未单列，阶段六默认 1.01–1.15s）；v00 SIMD **564–584ms，min 564 / 中位约 576**（默认 3.53–3.76s）；`a。` SIMD **187.3–215.2ms**（默认 1.227–1.247s）；ASR int8 SIMD 2s **0.319/0.336s**、13.6s 整段 **1.679s**、13.6s 分段 **1.825s/2.687GB**（默认 2s 0.604/0.636s、13.6s 3.616s；见 `tts/melotts/README.md` 与 `stt/sensevoice/PERF.md`）。上表联合烟测采集于 VAD/ConvTranspose 与后续优化之前的阶段，耗时偏保守。
 
-### 5.1 N150 非生产预览实测（第六阶段，新二进制；已完成，2026-12-24）
+### 5.1 N150 非生产预览实测（第七阶段，最新二进制；已完成，未切生产）
 
-环境：N150 `speech-test`（4 核 Intel N150，AVX2/FMA），新 SIMD 二进制
-`/opt/light-tts/wyoming-bridge-purego/wyoming-bridge-simd`（SHA256 `2c1af85b…d7142`；
-同轮默认二进制 `4d9e754c…0523`，本轮未单独实测），双 go 后端、int8 ASR、Silero VAD、
+环境：N150 `speech-test`（4 核 Intel N150，AVX2/FMA），最新 SIMD 二进制
+`/opt/light-tts/wyoming-bridge-purego/wyoming-bridge-simd`（SHA256 `1b49cb35…2fac51`；
+同轮默认二进制 `23c6f05e…5607`，本轮未单独实测），双 go 后端、int8 ASR、Silero VAD、
 `GOMEMLIMIT=3GiB GOMAXPROCS=4`；监听 `127.0.0.1:11300` / `127.0.0.1:17860`，
 独立预览 settings。现网 `10300/7860`、`funasr-openai.service`、`melo-tts-api.service`、
 `wyoming-bridge.service` 与生产 settings 全程未动；预览已停止、`11300/17860` 已释放；**未切生产**。
-测试为串行、无其它重负载；用 raw-socket Python 按 Wyoming 协议逐事件验证（重跑同一完整全链路脚本）。
-**上一版二进制**（SIMD `8d7ec91d…9132a`、default `0c5af709…c1775c`）的并发/默认/混合测试见下节，
-明确标注为上一版；本轮新二进制未重复这些测试。
+测试为串行、无其它重负载；用 raw-socket Python 按 Wyoming 协议逐事件验证。
+**最新二进制**（`1b49cb35…`）完成完整 Wyoming；**上一版二进制**（`2c1af85b…` / `4d9e754c…`）的
+并发/默认/混合验证见下节（已明确标注为非最新；最新二进制未重复）；**更早二进制**（`8d7ec91d…` /
+`0c5af709…`）见再下节（历史）。
 
-#### 完整 Wyoming 协议验证（第六阶段，新二进制；保留逐事件结果）
+#### 完整 Wyoming 协议验证（第七阶段，最新二进制；保留逐事件结果）
 
 | 事件/用例 | 收到的 Wyoming 事件 | 音频/文本结果 | 耗时 |
 |---|---|---|---:|
 | `describe` | `info`（version 1.12.0；tts=`MeloTTS`，asr=`FunASR`） | — | — |
 | `ping` (`text=n150-preview`) | `pong`（text 原样） | — | — |
-| TTS `synthesize` `"。"` | `audio-start` → **2× `audio-chunk`** → `audio-stop`（4 事件） | 4504B PCM / 2252 样本 / 0.051s；rate=44100,width=2,channels=1 | 总 **0.522s** |
-| TTS `synthesize` `你好世界。`（v00） | `audio-start` → **22× `audio-chunk`** → `audio-stop`（24 事件） | 90112B PCM / 45056 样本 / 1.022s；44100/2/1 | 总 **1.915s** |
-| TTS 流式输入：`synthesize-start` → 2× `synthesize-chunk`（“你好”“世界。”）→ `synthesize`（空文本）→ `synthesize-stop` | `audio-start` → **22× `audio-chunk`** → `audio-stop` → `synthesize-stopped`（25 事件） | 90112B / 45056 样本 / 1.022s；44100/2/1 | 总 **2.314s**（22 chunks/90112B，`synthesize-stopped` 正常） |
-| ASR 2s：`transcribe` → `audio-start` → **16× `audio-chunk`** → `audio-stop` | `transcript` = `开饭时间` | 32000 帧 / 2.00s / 64000B | **1.068s**（RTF **0.534**） |
-| ASR 13.6s（VAD 分段） | `transcript` = 66 字标准文案（逐字一致） | 217600 帧 / 13.60s / 435200B / 107 chunks | **6.757s**（RTF **0.497**） |
-| ASR 42s（VAD 分段；3×13.6s 样本） | `transcript` = 198 字（3× 标准文案，逐字一致） | 672000 帧 / 42.00s / 1,344,000B / 329 chunks | **21.103s**（RTF **0.502**） |
+| TTS `synthesize` `"。"` | `audio-start` → **2× `audio-chunk`** → `audio-stop`（4 事件） | 4504B PCM / 2252 样本 / 0.051s；rate=44100,width=2,channels=1 | 总 **0.506s** |
+| TTS `synthesize` `你好世界。`（v00） | `audio-start` → **22× `audio-chunk`** → `audio-stop`（24 事件） | 90112B PCM / 45056 样本 / 1.022s；44100/2/1 | 总 **1.753s**（RTF≈1.72；上一版 1.915s，约 −8.5%） |
+| TTS 流式输入：`synthesize-start` → 2× `synthesize-chunk`（“你好”“世界。”）→ `synthesize`（空文本）→ `synthesize-stop` | `audio-start` → **22× `audio-chunk`** → `audio-stop` → `synthesize-stopped`（25 事件） | 90112B / 45056 样本 / 1.022s；44100/2/1 | 总 **1.855s**（22 chunks/90112B，`synthesize-stopped` 正常；上一版 2.314s） |
+| ASR 2s：`transcribe` → `audio-start` → **16× `audio-chunk`** → `audio-stop` | `transcript` = `开饭时间` | 32000 帧 / 2.00s / 64000B | **0.979s**（RTF **0.490**） |
+| ASR 13.6s（VAD 分段） | `transcript` = 66 字标准文案（逐字一致） | 217600 帧 / 13.60s / 435200B / 107 chunks | **6.141s**（RTF **0.452**） |
+| ASR 42s（VAD 分段；3×13.6s 样本） | `transcript` = 198 字（3× 标准文案，逐字一致） | 672000 帧 / 42.00s / 1,344,000B / 329 chunks | **20.563s**（RTF **0.490**） |
+| 峰值 RSS | TTS v00 后 **1.996GB**、流式后 **2.402GB**、13.6s 后 **3.122GB**、42s 后 **3.412GB** | 无 OOM | — |
+| 停止后 | 11300/17860 关闭；生产 HTTP 200 / 服务 active；生产 unit/服务与 settings 未动 | — | — |
 
 - 42s 测试音频从开发机上传到 `/opt/asr-go/models/sensevoice/test_wavs/long_3x13s_42s.wav`
-  （1.3MB，SHA256 `acd39318…41b3152`；与开发机 `work/models/sensevoice/audios/long_3x13s_42s.wav`
-  相同）；保留用于后续复测。13.6s/2s 为原有 `zh_13_6s.wav`/`zh_2s.wav`。
+  （1.3MB，SHA256 `acd39318…41b3152`）；保留用于后续复测。13.6s/2s 为原有 `zh_13_6s.wav`/`zh_2s.wav`。
 - 2s/13.6s/42s 文本分别全匹配（42s 3× 标准文案逐字一致），**FAILURES 0**；事件序列、`audio-start`
   格式字段、多个 `audio-chunk` 的 raw PCM 字节数、`audio-stop`、流式输入的 `synthesize-stopped`、
   ASR `transcript` 均符合预期。直接 `synthesize` 不发送 `synthesize-stopped`、流式输入结束才发送，
   是原 bridge 协议设计（不是 bug）。
-- 峰值 RSS：TTS v00 后 **1.992GB**、流式后 **2.387GB**、13.6s 后 **3.120GB**、42s 后 **3.409GB**；
-  无 OOM；停止后生产 HTTP 200 / 服务 active。
-- 相对本机（4 vCPU 开发机），N150 慢约 **2.6–3.5x**：TTS v00 0.54s→1.915s（~3.5x）、短句
-  0.20s→0.522s（~2.6x）、ASR 2s 0.354s→1.068s（~3.0x）、13.6s 1.911s→6.757s（~3.5x）。
-  **与之前 2.4–2.6x 不同，因本机 tap/SIMD 收益更大，如实记录。**
-- **结论：ASR 在 N150 已达到实时（RTF≈0.50）；TTS v00 约 1.915s / 1.022s 音频（RTF≈1.87），
-  仍约 1.9x 实时，短句 0.522s；TTS 仍是切生产的主要门槛；生产仍为 HTTP 后端，未切生产。**
-- **未验证**：新默认二进制 N150 实测（`4d9e754c…`）、新二进制并发/混合（上一版已测，见下节）、
-  生产切换/回滚演练、完整单二进制非 WAV 上传（fp32 长音频分段亦未验证）。
+- 峰值 RSS：TTS v00 后 **1.996GB**、流式后 **2.402GB**、13.6s 后 **3.122GB**、42s 后 **3.412GB**；
+  无 OOM；停止后生产 HTTP 200 / 服务 active；生产 settings SHA 未变。
+- **结论：ASR 在 N150 已达到实时（RTF≈0.45–0.49）；TTS v00 约 1.753s / 1.022s 音频（RTF≈1.72），
+  仍约 1.7x 实时，短句 0.506s；TTS 仍是切生产的主要门槛。ASR 虽实时但比现网 Python FunASR 慢；
+  生产仍为 HTTP 后端，未切生产。**
+- **未验证**：最新二进制（`1b49cb35…`）并发/默认/混合（上一版 `2c1af85b…` 已测，见下节）、
+  新默认二进制 `23c6f05e…` N150 实测、生产切换/回滚演练、完整单二进制非 WAV 上传、fp32 长音频分段。
 - 清理/生产确认：预览已停止、`11300/17860` 已释放；生产 `10300/7860`、三服务与生产 settings
-  全程未动（未切生产）；预览产物保留在新目录供复测。
+  全程未动（未切生产）；预览产物保留供复测。
 
-#### 上一版二进制的就绪/并发/默认/混合验证（非生产，已清理；不是本轮新二进制）
+#### 与现网 Python 对比（同一模型，已核实）
 
-**以下测试使用上一版预览二进制**：SIMD `8d7ec91d…9132a`、default `0c5af709…c1775c`；
-**不是本轮新二进制** `2c1af85b…d7142` / `4d9e754c…0523`。保留作为上一版就绪/并发/混合参考；
-本轮新二进制只做了上面的完整 Wyoming 全链路验证，未重复这些测试。同预览端口/settings、
-`GOMEMLIMIT=3GiB GOMAXPROCS=4`，双 go/int8/VAD；0.2s 采样监控 VmHWM 与 `MemAvailable`
-（<1GB 立即停止，实际最低 4.74GB，未触发）。完整记录见
+- **TTS**：N150 Python `melo-tts-api/app.py` 的 `MODEL_DIR=/opt/light-tts/models/vits-melo-tts-zh_en`，
+  加载同一 `model.onnx`（sha256 `bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d`，
+  与 Go 本地 `tts-model` 相同）；Python 用 **sherpa-onnx C++/ORT**（`MELO_THREADS=4`），Go 用纯 Go ONNX
+  运行时 + Go FST/lexicon 前端。**不是不同模型**，性能差来自运行时/前端实现。N150 Python 实测（只读请求）：
+  TTS `。` **0.179s**、v00 **0.696s**（RTF≈**0.68**，实时）；Go 最新 **0.506s / 1.753s（RTF≈1.72）**，
+  约慢 **2.8x / 2.5x**。
+- **ASR**：Go int8 ONNX 与 Python FunASR（PyTorch）是同一模型家族，但精度/运行时不同。N150 Python：
+  2s 首次 **2.834s**（含懒加载；文本 `开放时间`）、13.6s **1.429s**、42s **4.729s**（RTF≈0.11）；
+  Go 最新：2s **0.979s**（文本 `开饭时间`）、13.6s **6.141s**、42s **20.563s**（RTF≈0.49）。
+  2s 文本差异需生产语料回归（非协议 bug）。
+- **结论：当前 Python 生产版 TTS/ASR 均比纯 Go 快；纯 Go 功能已完整，但 TTS 未实时、ASR 慢于 FunASR。
+  因此 TTS no-go（保留现网 Python，等 RTF≈1.0 以内再评估）；ASR 可有条件 go；不整体切双 go。**
+
+#### 上一版二进制（2c1af85b… / 4d9e754c…）并发 / 默认 / 混合验证（非最新 1b49cb35；已清理）
+
+**以下测试使用上一版二进制**（SIMD `2c1af85b…d7142`、default `4d9e754c…0523`），
+**不是最新 `1b49cb35…2fac51` / `23c6f05e…5607`**；最新二进制未重复并发/默认/混合测试。
+该上一版的完整 Wyoming 串行预览（阶段六）为：TTS `。` 0.522s、v00 1.915s、流式 2.314s；
+ASR 2s 1.068s（RTF 0.534）、13.6s 6.757s（RTF 0.497）、42s 21.103s（RTF 0.502）；峰值 RSS
+1.992/2.387/3.120/3.409GB；FAILURES 0（保留为阶段六历史）。同预览端口/settings、
+`GOMEMLIMIT=3GiB GOMAXPROCS=4`、双 go/int8/VAD；0.2s 采样监控 VmHWM 与 `MemAvailable`
+（<1GB 立即停止；实际最低 **3.62GB**（默认 42s；SIMD 42s+TTS 为 3.93GB），未触发）。完整记录见
+`/root/n150/work/n150-concurrency-phase6.md`。
+
+| 场景 | 请求/结果 | 峰值 / 最低 available |
+|---|---|---:|
+| SIMD 并发 2 TTS + 2 ASR | 同时：TTS 短句 **1.026s**（2252 帧）；TTS v00 `/api/tts/stream` **4.047s**（90112B）；ASR 2s #1 **4.473s**、#2 **2.301s**（均 `开饭时间`）；墙钟 **4.476s** | VmHWM **2394.7MB**；最低 avail **4570.3MB** |
+| SIMD 42s ASR + 短 TTS | 同时：ASR 42s **18.654s**，198 字 = 3× 标准文案逐字一致；TTS 短句 **0.906s**（2252 帧）；墙钟 **18.657s** | VmHWM **3044.7MB**；最低 avail **3928.8MB** |
+| 默认构建（无 SIMD，顺序） | TTS 短句 **2.144s**（2252 帧）；ASR 2s **1.534s**（`开饭时间`）；TTS v00 **8.231s**（45056 帧 / 90156B）；ASR 42s **33.260s**（198 字匹配） | VmHWM **3405.9MB**；最低 avail **3617.7MB** |
+| 混合 go TTS + http ASR | TTS 短句 0.644s（2252 帧）；ASR 2s 0.551s；FunASR 文本 **`开放时间`** | VmHWM **707.3MB**；最低 avail **6275.3MB** |
+| 混合 http TTS + go ASR | TTS 短句 0.200s（2252 帧）；ASR 2s 1.925s（`开饭时间`） | VmHWM **1068.5MB**；最低 avail **5911.0MB** |
+
+- 所有请求 200，无 OOM/重启/danger；未发现 bridge 协议、锁或初始化 bug。新 tap/SIMD ASR 在并发
+  下稳定；TTS/ASR 各自串行、两者可并行。
+- **ASR 文本差异仍复现**：2s `zh_2s.wav`，FunASR HTTP=`开放时间`，纯 Go int8=`开饭时间`；
+  混合/回滚 ASR 时文本会变化，切前必须语料回归。
+- 默认构建无 SIMD 正确（短句/v00/2s/42s 均匹配），但 TTS 明显慢于 SIMD（该上一版：短句 2.144s vs
+  0.522s、v00 8.231s vs 1.915s）；可作回退候选，不适合实时 TTS。
+- 上一版 SIMD 42s+TTS 并发 18.65s（RTF≈0.44），较早 `8d7e…` 版为 27.7s；不同 SHA/构建，不作同构建
+  加速比。本轮并发脚本未单独复测该上一版 42s 串行；完整 Wyoming 串行 42s 为 21.103s（阶段六另一轮）。
+- 未测试：多路 42s、42s + v00、与其它 Python 重负载并发、生产切换/回滚演练。
+- 清理/生产：每轮 kill 实际预览 PID（3417/3478/3529/3586），`11300/17860` 关闭；生产 PID
+  98/90/91 未变，三服务 active；生产 `/` 200（53020B）、`/api/settings` 200；生产 settings
+  SHA256 仍为 `6a4674c3…0fcca1684`；无 OOM；未创建/修改 unit，未切生产。
+- **go/no-go 建议（基于上一版二进制；最新结论见 §7 与最新预览）**：ASR 可有条件 go（先混合
+  `http TTS + go ASR`、先做语料回归、保留 FunASR 回滚、加 memory 限制）；TTS no-go；不建议
+  整体切双 go。详见 `n150-concurrency-phase6.md`。
+
+#### 更早二进制（8d7ec91d… / 0c5af709…）的就绪/并发/默认/混合验证（非生产，已清理；历史）
+
+**以下测试使用更早预览二进制**：SIMD `8d7ec91d…9132a`、default `0c5af709…c1775c`；
+不是上一版 `2c1af85b…`/`4d9e754c…`，也不是最新 `1b49cb35…`/`23c6f05e…`，仅作历史参考。
+同预览端口/settings、`GOMEMLIMIT=3GiB GOMAXPROCS=4`，双 go/int8/VAD；0.2s 采样监控 VmHWM 与
+`MemAvailable`（<1GB 立即停止，实际最低 4.74GB，未触发）。完整记录见
 `/root/n150/work/n150-concurrency-results.md`。
 
 | 场景 | 请求/结果 | 峰值 / 最低 available |
@@ -253,7 +302,7 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
 - **重要文本差异**：同一个 2s `zh_2s.wav`，现网 FunASR HTTP 返回 **`开放时间`**，纯 Go int8
   返回 **`开饭时间`**（2s 截断边界/后端解码差异，非协议 bug）。混合/回滚 ASR 时文本会变化，
   切 ASR 前必须做生产语料 CER/WER/关键词回归。
-- 默认构建无 SIMD 正确（TTS/ASR 文本与帧数/WAV 均符合），但 TTS 明显慢于 SIMD（上一版：
+- 默认构建无 SIMD 正确（TTS/ASR 文本与帧数/WAV 均符合），但 TTS 明显慢于 SIMD（该更早版本：
   短句 2.056s vs 0.565s；v00 8.556s vs 1.980s）；可作 SIMD 不兼容时的回退候选，不适合实时 TTS。
 - 混合后端两个方向均可用且内存低（0.87–1.09GB vs 双 go 2.4–3.0GB）；但 ASR HTTP 与 go 的
   2s 文本差异、TTS 性能仍限制直接切生产。
@@ -264,8 +313,9 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
 
 ## 6. 部署与生效步骤（计划）
 
-> 前提：先完成 §7 验收；N150 非生产预览已完成（ASR 已实时 RTF≈0.50、TTS v00 仍约 1.9x 实时），但 TTS
-> 仍是切生产的主要门槛，**暂不切生产**；仅在验收通过并完成生产切换/回滚演练后才切。
+> 前提：先完成 §7 验收；N150 最新非生产预览已完成（ASR 已实时 RTF≈0.45–0.49、TTS v00 仍约 1.7x 实时），但 TTS
+> 仍是切生产的主要门槛，**暂不切生产**；当前建议 ASR 有条件 go（先混合 `-tts-backend=http -asr-backend=go`）、
+> TTS no-go、不整体切双 go；仅在验收通过并完成生产切换/回滚演练后才切。
 
 ### Step 0：备份/记录（只读，不改服务）
 
@@ -375,62 +425,78 @@ ssh root@192.168.0.111 '
    本机 int8 实测 13.6s 分段峰值 2.68GB、42s 分段峰值 2.98GB（整段 int8 为 9.78GB）；42s 分段
    文本与整段逐字一致。长音频仍应使用 int8 + VAD + `GOMEMLIMIT`/systemd `MemoryHigh/MemoryMax`，
    不要与其它模型并发；fp32 长音频分段未实测（默认 10s 单段推算 4–5GB，8GB 机器不建议）。
-   - N150 新预览（新 SIMD `2c1af85b…`）：2s/13.6s/42s（int8 + VAD，42s 串行 **21.103s**、峰值
-     **3.409GB**，无 OOM；TTS v00 后 1.992GB、流式后 2.387GB、13.6s 后 3.120GB；双后端已加载）。
-   - **上一版二进制**（SIMD `8d7e…`、default `0c5a…`，非本轮新二进制）并发实测：2 TTS + 2 ASR 峰值
-     2.40GB/最低 avail 5.38GB；42s ASR + 短 TTS 峰值 3.04GB/最低 avail 4.74GB；无 OOM/重启。
-     短句/单 42s 并发下 8GB 有余量；**本轮新二进制未重复并发/混合/默认测试**。
-   - 切生产前仍需生产切换/回滚演练、多路 42s / 42s+v00 / 与其它 Python 重负载并发、新二进制默认/
-     并发/混合复测、更高负载/更长音频；仍可只切 TTS（保留 ASR HTTP 回滚）；长音频安全边界与 VAD
-     质量需用生产语料回归。
-2. **TTS 性能**：本机最新（2026-12-24 第六阶段 / TTS 第五阶段 tap 融合 conv1d）`"。"` 默认
-   1.01–1.15s / SIMD **200ms min / 217ms 中位**；v00 `你好世界。` 默认 3.82–4.00s / SIMD
-   **541ms min / 560ms 中位**（本机 SIMD RTF≈0.53）。**N150 新预览（新 SIMD 二进制 `2c1af85b…`）**：
-   `"。"` **0.522s**、v00 **1.915s**（1.022s 音频，RTF≈1.87，仍约 **1.9x 实时**）、流式输入
-   **2.314s**；**TTS 仍是切生产的主要门槛**；先异步/低并发/短句，下一步继续优化
-   1×1 conv 接入 tap、2×32/预取/K 展开、ConvTranspose/Pad。**ASR 在 N150 已达到实时（RTF≈0.50）**，
-   不再单独作为切生产阻塞项，但 ASR 文本与 FunASR 的差异需语料回归（见第 4 项）。**上一版二进制**
-   默认构建也已验证：TTS 短句 2.056s / v00 8.556s、ASR 2s 1.584s（无 SIMD 正确但 TTS 更慢）；
-   新默认二进制 `4d9e754c…` 未单独实测；并发/混合见 §5.1 上一版补充；仍缺生产切换/回滚演练与
-   更高并发/多路长音频。
+   - N150 最新预览（最新 SIMD `1b49cb35…`）：2s/13.6s/42s（int8 + VAD，42s 串行 **20.563s**、峰值
+     **3.412GB**，无 OOM；TTS v00 后 1.996GB、流式后 2.402GB、13.6s 后 3.122GB；双后端已加载）。
+   - **上一版二进制**（SIMD `2c1af85b…`、default `4d9e754c…`，非最新）并发实测：2 TTS + 2 ASR 峰值
+     2.39GB/最低 avail 4.57GB；42s ASR + 短 TTS 峰值 3.04GB/最低 avail 3.93GB；默认构建 42s 峰值
+     3.41GB/最低 avail 3.62GB；均无 OOM/重启。**最新二进制（`1b49cb35…`）未重复并发/默认/混合测试**。
+     更早 `8d7e…`/`0c5a…` 历史数据见 §5.1。
+   - 切生产前仍需生产切换/回滚演练、最新二进制并发/默认/混合复测、多路 42s / 42s+v00 / 与其它
+     Python 重负载并发、更高负载/更长音频；仍可只切 ASR（混合 `http TTS + go ASR`）并保留
+     FunASR 回滚；ASR 长短音频安全边界与 VAD 质量需用生产语料回归。
+2. **TTS 性能**：本机最新（2026-12-24 第七阶段 / TTS 第六阶段 1×1 conv 接入 tap）`"。"` SIMD
+   **186.5–196.4ms（min 186.5 / 中位 192.4）**（默认未单列，阶段六默认 1.01–1.15s）；v00 `你好世界。`
+   默认 **3.53–3.76s** / SIMD **564–584ms（min 564 / 中位约 576；v00 本机噪声内持平）**；
+   `a。` SIMD **187.3–215.2ms**、默认 **1.227–1.247s**（本机 v00 RTF≈0.55）。**N150 最新预览（最新 SIMD
+   `1b49cb35…`）**：`"。"` **0.506s**、v00 **1.753s**（1.022s 音频，**RTF≈1.72，仍约 1.7x 实时**；
+   上一版 1.915s，约 −8.5%）、流式输入 **1.855s**（上一版 2.314s）；**TTS 仍是切生产的主要门槛，
+   TTS no-go（保留现网 Python，等 RTF≈1.0 以内再评估）**。**与现网 Python 对比（同一模型）**：N150
+   Python `melo-tts-api` 使用 sherpa-onnx（C++/ORT，`MELO_THREADS=4`）加载同一 `model.onnx`
+   （sha256 `bf30582e…ad86d`），TTS `"。"` **0.179s**、v00 **0.696s（RTF≈0.68，实时）**；Go 最新
+   0.506/1.753s 约慢 **2.8x/2.5x**；不是不同模型。**当前 Python TTS 更快**。**ASR 在 N150 已实时
+   （RTF≈0.45–0.49）**，可有条件 go（见第 4/8 项）；文本与 FunASR 有差异，切前须语料回归。
+   **最新默认二进制** `23c6f05e…` 未单独实测；上一版默认 `4d9e754c…` 已验证（TTS 短 2.144s / v00
+   8.231s、ASR 2s 1.534s、42s 33.260s；正确但 TTS 明显更慢）；最新并发/混合未重复（上一版见 §5.1）；
+   仍缺生产切换/回滚演练与更高并发/多路长音频；下一步优化 5x16、K=1 无内层循环专用内核、非 conv
+   （ConvTranspose/pad/binary）与低 OC 层列块并行。
 3. **磁盘**：3.5G 可用；只上传 int8 ASR（240MB）+ 二进制（~20MB）；不要把 fp32 895MB、Go
    工具链（若可避免）、整个 `GOMODCACHE`/源码留在 N150。
 4. **ASR 质量/文本差异**：int8 可能退化；`stt/sensevoice` 与 FunASR 解码/后处理不同。**已实测
    同一个 2s 音频：FunASR HTTP 返回 `开放时间`，纯 Go int8 返回 `开饭时间`**；混合/回滚 ASR 时
    文本会变。切前必须用生产语料对比 CER/WER、关键词、标点/数字行为（当前 ITN=false、
-   Language=auto 与现网对齐）。
+   Language=auto 与现网对齐）。**与现网 Python 对比（同一模型家族，精度/运行时不同）**：N150
+   Python FunASR（PyTorch）2s 首次 **2.834s**（含懒加载；`开放时间`）、13.6s **1.429s**、42s
+   **4.729s**（RTF≈0.11）；Go 最新（int8 ONNX）2s **0.979s**（`开饭时间`）、13.6s **6.141s**、
+   42s **20.563s**（RTF≈0.49）。**ASR 可有条件 go（先混合 `-tts-backend=http -asr-backend=go`）**，
+   前提：生产语料 CER/WER/关键词回归、保留 FunASR 与回滚、VAD/≤10s、MemoryHigh/MemoryMax、
+   切换/回滚演练、多路 42s/高并发验证；当前尚未切生产。
 5. **格式**：go ASR 仅 16k mono 16-bit；UI 非 WAV/非 16k 仍依赖 ffmpeg（N150 需保留 ffmpeg）；
    Wyoming 上游若发 44.1k/立体声会报错。
-6. **两后端同时加载/并发**：短句本机约 1.9–2.3GB；N150 新预览整进程峰值：TTS v00 后约 1.992GB、
-   流式后约 2.387GB、13.6s 后约 3.120GB、42s 串行后约 3.409GB；上一版二进制并发 2 TTS+2 ASR 为
-   2.40GB、42s+短 TTS 为 3.04GB（最低 avail 4.74GB），均无 OOM（上一版，非新二进制）。N150 还要留
-   系统/回滚 Python 服务余量。`GOMEMLIMIT` 是软限制不是硬上限；务必配合 cgroup `MemoryHigh/MemoryMax`
-   与监控。
+6. **两后端同时加载/并发**：短句本机约 1.9–2.3GB；N150 最新预览整进程峰值：TTS v00 后约 1.996GB、
+   流式后约 2.402GB、13.6s 后约 3.122GB、42s 串行后约 3.412GB；**上一版二进制**并发 2 TTS+2 ASR
+   为 2.39GB、42s+短 TTS 为 3.04GB、默认 42s 为 3.41GB（最低 avail 3.62–4.57GB），均无 OOM。
+   **最新二进制未重复并发/默认/混合测试**。N150 还要留系统/回滚 Python 服务余量。`GOMEMLIMIT` 是
+   软限制不是硬上限；务必配合 cgroup `MemoryHigh/MemoryMax` 与监控。
 7. **不在 N150 上并发跑其它模型测试/长音频**；先单后端、后双后端、串行验证。
-8. **验收建议（最低）**：N150 已完成新二进制非生产预览（2s/13.6s/42s ASR 全匹配、TTS、完整 Wyoming）；
-   **上一版二进制**已测默认构建、2TTS+2ASR 并发、42s+短 TTS 并发、两个混合后端；切生产前仍需：
-   生产切换/回滚演练、新默认二进制/新二进制并发与混合复测、多路 42s/更高并发、完整单二进制
-   非 WAV 上传、TTS 性能达标评估、ASR 生产语料回归（FunASR vs 纯 Go int8 文本差异）；记录 N150
-   实测 RTF/耗时后再决定是否切生产。
+8. **验收建议（最低）**：N150 已完成最新二进制（`1b49cb35…`）非生产预览（2s/13.6s/42s ASR 全匹配、
+   TTS、完整 Wyoming）；**上一版二进制**（`2c1af85b…` / `4d9e754c…`）已完成默认构建、2TTS+2ASR 并发、
+   42s+短 TTS 并发、两个混合后端；**最新二进制未重复并发/默认/混合**。切生产前仍需：生产切换/回滚
+   演练、最新二进制并发/默认/混合复测、多路 42s/更高并发、完整单二进制非 WAV 上传、TTS 性能达标
+   评估、ASR 生产语料回归（FunASR vs 纯 Go int8 文本差异）；记录 N150 实测 RTF/耗时后再决定。
+   **当前建议（tts-analysis）：不整体切双 go；ASR 有条件 go（先混合 `-tts-backend=http -asr-backend=go`，
+   前提：语料 CER/WER/关键词回归、保留 FunASR 与回滚、VAD/≤10s、MemoryHigh/MemoryMax、切换/回滚
+   演练、多路 42s/高并发验证）；TTS no-go（保留现网 Python，等 RTF≈1.0 以内再评估）。**
+   **回滚触发条件**：OOM/重启循环、ASR 文本回归失败、TTS 超时/体验下降、available 持续 <1GB、
+   settings 被修改。当前未切生产、未做生产切换/回滚演练。
 
 ## 8. N150 执行前检查清单（勾选）
 
 - [ ] 已备份 `wyoming-bridge.service`、`settings.json`、旧 binary sha；确认 Python 服务 active
-- [x] 已构建默认 + SIMD 二进制；`file`/`sha256sum` 已记录；**上一版** SIMD/default 已在 N150 预览验证（无 SIGILL；默认短句/v00/2s 正确，TTS 慢约 3–4×）；本轮新 SIMD `2c1af85b…` 完成完整 Wyoming；新默认 `4d9e754c…` 未单独实测
+- [x] 已构建默认 + SIMD 二进制；`file`/`sha256sum` 已记录；最新 SIMD `1b49cb35…` 完成完整 Wyoming，最新默认 `23c6f05e…` 未单独实测；上一版 SIMD `2c1af85b…` 完成完整 Wyoming + 并发/默认/混合，上一版默认 `4d9e754c…` 完成 TTS/ASR 2s/42s；更早 `8d7e…`/`0c5a…` 历史亦已验证
 - [x] 已上传默认 + SIMD 二进制到 `/opt/light-tts/wyoming-bridge-purego/`（新增目录），未覆盖旧目录
 - [x] `/opt/light-tts/models/vits-melo-tts-zh_en` 七个文件 `sha256sum -c` 通过
 - [x] `/opt/asr-go/models/sensevoice/{model.int8.onnx,tokens.txt,vad/silero_vad.onnx}` 校验通过；测试 WAV 已上传
 - [x] N150 磁盘仍 ≥3G；没有上传 fp32 模型/Go 工具链/整份模块缓存
 - [x] N150 预览端口 11300/17860 + 单独 settings 验证 `/api/tts` `"。"`、`/api/tts/stream`、
-      `/api/asr` 2s WAV 成功（上一版）；本轮新 SIMD 重跑完整 Wyoming 协议（TTS `。` 0.522s / v00 1.915s / 流式 2.314s、
-      ASR 2s 1.068s / 13.6s 6.757s / 42s 21.103s）通过；42s 峰值约 3.409GB、journal 无 OOM/重启；
+      `/api/asr` 2s WAV 成功（更早版本）；最新 SIMD `1b49cb35…` 重跑完整 Wyoming 协议（TTS `。` 0.506s / v00 1.753s / 流式 1.855s、
+      ASR 2s 0.979s / 13.6s 6.141s / 42s 20.563s）通过；42s 峰值约 3.412GB、journal 无 OOM/重启；
       2s/13.6s/42s 文本全匹配，FAILURES 0
 - [x] 验证期间生产 10300/7860 与 Python 服务仍正常；未改生产 settings
-- [x] 明确 go ASR 长音频边界：默认 VAD ≤10s、int8；N150 新预览 2s/13.6s/42s 分段均已验证（42s 串行 21.103s/峰值 3.409GB；上一版并发 42s+TTS 27.7s/3.04GB）；`-vad=false` 不得用于长音频
-- [x] （上一版二进制 `8d7e…`/`0c5a…`，非新二进制）并发安全：2 TTS+2 ASR 同时（墙钟 5.66s，峰值 2.40GB）、42s ASR+短 TTS 同时（墙钟 27.7s，峰值 3.04GB）；最低 available 4.74GB，无 OOM/重启；新二进制未重复并发测试
-- [x] （上一版二进制）混合后端：go TTS+http ASR、http TTS+go ASR 均可用（峰值 0.87–1.09GB）；2s 文本 FunASR=`开放时间` vs go=`开饭时间`，ASR 切换需生产语料回归；非协议 bug
-- [x] N150 新预览 SIMD v00 1.915s（RTF≈1.87）；上一版默认构建短句 2.056s / v00 8.556s；上一版并发下 TTS v00 stream 5.28s；ASR 新预览已实时（RTF≈0.50）；结论：**TTS 仍是切生产主要门槛，暂不切生产**
-- [ ] 已做一次生产切换与回滚演练（新预览与上一版并发/默认/混合已完成；仍未切生产、未做生产回滚演练）
+- [x] 明确 go ASR 长音频边界：默认 VAD ≤10s、int8；最新预览 2s/13.6s/42s 分段均已验证（42s 串行 20.563s/峰值 3.412GB；上一版二进制并发 42s+TTS 18.654s/3.045GB；上一版默认 42s 33.260s/3.406GB）；`-vad=false` 不得用于长音频
+- [x] （上一版二进制 `2c1af85b…`/`4d9e754c…`，非最新）并发安全：2 TTS+2 ASR 同时（墙钟 4.476s，峰值 2.395GB，最低 avail 4.57GB）、42s ASR+短 TTS 同时（墙钟 18.657s，峰值 3.045GB，最低 avail 3.93GB）；默认 42s 峰值 3.406GB；均无 OOM/重启；最新二进制未重复并发测试
+- [x] （上一版二进制）混合后端：go TTS+http ASR（0.644s/0.551s，`开放时间`）、http TTS+go ASR（0.200s/1.925s，`开饭时间`）均可用（峰值 0.71–1.07GB）；最新二进制未重复；2s 文本差异需 ASR 切换前语料回归；非协议 bug
+- [x] 最新预览 SIMD v00 1.753s（RTF≈1.72）、短句 0.506s、流式 1.855s；ASR 2s 0.979s / 13.6s 6.141s / 42s 20.563s（RTF≈0.45–0.49）；与现网 Python 同模型对比：Python TTS v00 0.696s（RTF≈0.68）更快、Python ASR 42s 4.729s（RTF≈0.11）更快；结论：**TTS no-go，ASR 有条件 go，不整体切双 go；未切生产**
+- [ ] 已做一次生产切换与回滚演练（最新预览完成；上一版并发/默认/混合完成；仍未切生产、未做生产回滚演练）
 - [ ] 未切生产：go unit 尚未安装为 `wyoming-bridge.service`；当前生产仍为 HTTP 后端
 
 ## 9. 文件

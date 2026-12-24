@@ -49,11 +49,11 @@
 | Sqrt | ✅ | ✅ | f32 f64 i32 i64 | |
 | Sub | ✅ | ✅ | f32 f64 i32 i64 | 支持广播 |
 | Sum | ✅ | ✅ | f32 | |
-| BitShift | ✅ | | u8 | LEFT / RIGHT |
-| BitwiseAnd | ✅ | | u8 i32 | |
-| BitwiseNot | ✅ | | u8 i32 | |
-| BitwiseOr | ✅ | | u8 i32 | |
-| BitwiseXor | ✅ | | u8 i32 | |
+| BitShift | ✅ | | u8 | LEFT / RIGHT（仍仅 uint8） |
+| BitwiseAnd | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；广播仍未实现 |
+| BitwiseNot | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型明确报错 |
+| BitwiseOr | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；广播仍未实现 |
+| BitwiseXor | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；广播仍未实现 |
 | Det | ✅ | | f32 | LU 分解，支持批处理 |
 | EyeLike | ✅ | | f32 | k（对角线偏移） |
 
@@ -248,7 +248,7 @@
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | GridSample | ✅ | ✅ | f32 | bilinear / nearest，align_corners |
-| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、`exclude_outside=1`（v11+，v10 忽略）、`tf_crop_and_resize` + `roi`（v11+；v10 报错；roi 支持 f32/f64，输入 X 仍 f32；`extrapolation_value`；与 axes / keep_aspect_ratio_policy / antialias / exclude_outside 等组合，常规组合数值对齐 ORT；越界按 ONNX 参考，测试注释记录 ORT 对部分 extrapolation 组合有差异）、非 4D 可分离插值、v10/11/17/18 版本边界与未支持模式显式报错已支持；`half_pixel_symmetric` 仍未实现（显式报错 + analysis warning）、nearest tie 规则等仍待补齐 |
+| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、`exclude_outside=1`（v11+，v10 忽略）、`tf_crop_and_resize` + `roi`（v11+；v10 报错；roi 支持 f32/f64，输入 X 仍 f32；`extrapolation_value`；与 axes / keep_aspect_ratio_policy / antialias / exclude_outside 等组合，常规组合数值对齐 ORT；越界按 ONNX 参考，测试注释记录 ORT 对部分 extrapolation 组合有差异）、`half_pixel_symmetric`（Resize-19；v18 及更早显式版本报错，analysis 为版本冲突；与 stretch / keep_aspect_ratio / scales / axes / nearest / linear / cubic / antialias / exclude_outside / tf_crop 组合，数值对齐 ORT/Reference）、非 4D 可分离插值、v10/11/17/18/19 版本边界与未支持模式显式报错已支持；`half_pixel_symmetric` 不再产生 warning；nearest tie 规则等仍待补齐；测试 `resize18_test.go` |
 | AffineGrid | ❌ | | | |
 | ImageDecoder | ❌ | | | |
 
@@ -294,7 +294,7 @@
 | QLinearMatMul | ✅ | | u8→f32→u8 | 反量化 → 矩阵乘 → 量化 |
 | DynamicQuantizeLinear | ✅ | | 输入：f32 → u8, f32, u8 | 自动计算 min / max |
 | ConvInteger | ❌ | | | |
-| MatMulInteger | ✅ | | u8 i8 → i32 | **部分支持**：A 为 N-D、B 为 2-D，A/B 同为 u8 或同为 i8；零点（`a_zero_point` / `b_zero_point`）仅支持标量 u8/i8；N-D B 广播与逐通道零点尚未完整支持（待后续补齐）；已覆盖 SenseVoice INT8 所需形式；快速路径：int32 累加、去掉逐元素减 bZP、4 行共享 B、4 路展开、按 4 行任务组并行（KernelConfig 尊重 `UseParallelOps` / `MaxThreads`）；**uint8 AVX2 SIMD**（`GOEXPERIMENT=simd` + amd64；4 行×16 列、`Uint16x16.Mul` + 2×`Uint32x8` 累加、B panel 打包 + `sync.Pool` ≤4MB；`ctc_lo` 12.8MB 跳过；int8 signed 仍纯 Go）与**纯 Go 小 M 列切块**（默认构建也生效）已落地；测试 `matmul_integer_test.go`（含 SIMD/小 M/并行开关） |
+| MatMulInteger | ✅ | | u8 i8 → i32 | **部分支持**：A 为 N-D、B 为 2-D，A/B 同为 u8 或同为 i8；零点（`a_zero_point` / `b_zero_point`）仅支持标量 u8/i8；N-D B 广播与逐通道零点尚未完整支持（待后续补齐）；已覆盖 SenseVoice INT8 所需形式；纯 Go 快速路径：int32 累加、去掉逐元素减 bZP、4 行共享 B、4 路展开、按 4 行任务组并行（KernelConfig 尊重 `UseParallelOps` / `MaxThreads`）、小 M 列切块（默认构建生效）；**uint8 AVX2 SIMD**（`GOEXPERIMENT=simd` + amd64；4 行×16 列、`Uint16x16.Mul` + 2×`Uint32x8` 累加；普通层整块打包上限 **1MB**，`ctc_lo` 等大 B 按列块流水打包（缓冲 ≤512KB，pool 复用，**不分配 12.8MB**）；末尾 0–15 列纯 Go 补齐；尾 1/2/3 行用 1 行 SIMD 内核 `matmulIntegerSIMD1Uint8`；int8 signed 仍纯 Go）；`binaryOp`/Cast 分配优化未改；测试 `matmul_integer_test.go`（含 SIMD/小 M/并行开关/`ctc_lo` 列块与列尾） |
 
 ## 检查
 

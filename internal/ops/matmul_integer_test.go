@@ -345,3 +345,47 @@ func TestMatMulIntegerTiledSIMDConfigParallel(t *testing.T) {
 		}
 	}
 }
+
+// TestMatMulIntegerSIMDBlockedAndTail 覆盖：
+//   - 普通层 4 行尾部 1/2/3 行（SIMD 1 行内核，逐行）；
+//   - 大 B（>1MB）按列块流水打包路径（类似 ctc_lo），含 n%16==0 与 n%16!=0 两种列尾；
+//
+// 结果均与逐项参考逐位一致（默认构建自动走纯 Go 回退）。
+func TestMatMulIntegerSIMDBlockedAndTail(t *testing.T) {
+	cases := []struct {
+		name    string
+		m, k, n int
+		aZP     uint8
+		bZP     uint8
+	}{
+		{"tail3-full-smallB", 39, 64, 512, 77, 121},         // 39=9*4+3；B=32KB
+		{"tail2-full-smallB", 6, 512, 512, 0, 128},          // 6=4+2；B=256KB
+		{"tail1-full-smallB", 5, 512, 512, 255, 255},        // 5=4+1；B=256KB
+		{"tail3-full-b1MB", 39, 256, 4096, 200, 33},         // B=1MB 整块边界；39=9*4+3
+		{"blocked-n16", 5, 256, 16400, 77, 121},             // B=4.0MB>1MB；n%16==0；8 块；4+1 尾行
+		{"blocked-n16tail", 5, 256, 16385, 0, 128},          // n%16==1；块流水 + 末列纯 Go
+		{"blocked-n16tail-azp255", 6, 256, 16385, 255, 255}, // 6=4+2 尾行；n%16==1
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := tensor.NewDense[uint8](tensor.Shape{c.m, c.k}, lcgU8(c.m*c.k, 0x5101))
+			b := tensor.NewDense[uint8](tensor.Shape{c.k, c.n}, lcgU8(c.k*c.n, 0x5202))
+			azp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{c.aZP})
+			bzp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{c.bZP})
+			want := refMatMulIntegerU8(a.Data(), b.Data(), c.m, c.k, c.n, int64(c.aZP), int64(c.bZP))
+			gotT, err := opMatMulInteger(nil, []tensor.Tensor{a, b, azp, bzp})
+			if err != nil {
+				t.Fatalf("opMatMulInteger: %v", err)
+			}
+			got := gotT[0].(*tensor.Dense[int32]).Data()
+			if len(got) != len(want) {
+				t.Fatalf("len = %d, want %d", len(got), len(want))
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("out[%d] = %d, want %d", i, got[i], want[i])
+				}
+			}
+		})
+	}
+}

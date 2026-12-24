@@ -26,6 +26,20 @@ func conv1dTapTestCases() []conv1dTestCase {
 		{name: "tap_oc_tail", N: 1, C: 8, L: 40, OC: 6, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
 		{name: "tap_oc1", N: 1, C: 8, L: 40, OC: 1, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
 		{name: "tap_parallel_oc160", N: 1, C: 16, L: 96, OC: 160, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		// OC 行尾组合：5=4+1、7=6+1、11=6+4+1、29/35 等（覆盖 6/4/2/1 行内核）。
+		{name: "tap_oc5", N: 1, C: 8, L: 40, OC: 5, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		{name: "tap_oc7", N: 1, C: 8, L: 40, OC: 7, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		{name: "tap_oc11", N: 1, C: 8, L: 40, OC: 11, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		{name: "tap_oc29", N: 1, C: 8, L: 40, OC: 29, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		{name: "tap_oc35", N: 1, C: 8, L: 40, OC: 35, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		// 并行 + 自适应分组：OC=16、workers=4 时 6 行只有 3 组，应回退 4 行组；
+		// OC=32 时 6 行有 6 组，走 6 行组 + 2 行尾。
+		{name: "tap_oc16_par4", N: 1, C: 16, L: 200, OC: 16, K: 11, group: 1, stride: 1, dilation: 1, padLeft: 5, padRight: 5, bias: true},
+		{name: "tap_oc32_par4", N: 1, C: 16, L: 200, OC: 32, K: 11, group: 1, stride: 1, dilation: 1, padLeft: 5, padRight: 5, bias: true},
+		// 1x1 conv 接入 tap 内核：L%8==0（无复制）与 L%8!=0（padded scratch）。
+		{name: "tap_k1_nopad8", N: 1, C: 8, L: 40, OC: 16, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
+		{name: "tap_k1_nopad_tail", N: 1, C: 8, L: 43, OC: 6, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
+		{name: "tap_k1_nopad_batch", N: 2, C: 8, L: 40, OC: 20, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
 		// outL 非 8 的倍数：tap 融合的 padded scratch 列路径（含并行/负 pad/K=1）。
 		{name: "padded_large", N: 1, C: 16, L: 203, OC: 64, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
 		{name: "padded_dil", N: 1, C: 8, L: 131, OC: 20, K: 5, group: 1, stride: 1, dilation: 2, padLeft: 4, padRight: 2, bias: true},
@@ -39,17 +53,19 @@ func conv1dTapTestCases() []conv1dTestCase {
 }
 
 type conv1dTapMode struct {
-	name  string
-	fused bool
+	name   string
+	fused  bool
+	narrow bool
 }
 
 func conv1dTapRun(t *testing.T, tc conv1dTestCase, mode conv1dTapMode) []float32 {
 	t.Helper()
-	oldFused, oldCfg := conv1dFusedTapEnabled, activeConvConfig
+	oldFused, oldNarrow, oldCfg := conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, activeConvConfig
 	defer func() {
-		conv1dFusedTapEnabled, activeConvConfig = oldFused, oldCfg
+		conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, activeConvConfig = oldFused, oldNarrow, oldCfg
 	}()
 	conv1dFusedTapEnabled = mode.fused
+	conv1dTapNarrowTailsEnabled = mode.narrow
 	activeConvConfig = DefaultKernelConfig()
 
 	icPerGroup := tc.C / tc.group
@@ -77,8 +93,9 @@ func conv1dTapRun(t *testing.T, tc conv1dTestCase, mode conv1dTapMode) []float32
 
 func TestConv1DTapFastPaths(t *testing.T) {
 	modes := []conv1dTapMode{
-		{name: "fused-tap", fused: true},
-		{name: "old-col", fused: false},
+		{name: "fused-narrow", fused: true, narrow: true},
+		{name: "fused-wide", fused: true, narrow: false},
+		{name: "old-col", fused: false, narrow: true},
 	}
 	const tol = 2e-4
 	for _, tc := range conv1dTapTestCases() {
@@ -126,11 +143,12 @@ func TestConv1DTapFastPaths(t *testing.T) {
 // TestConv1DTapFallbackConfigs 验证关闭 SIMD / 关闭 tiled GEMM 时，新快速路径
 // 不会启用，结果与 float64 参考一致（UseSIMD=false、UseTiledGEMM=false 回退）。
 func TestConv1DTapFallbackConfigs(t *testing.T) {
-	oldCfg, oldFused := activeConvConfig, conv1dFusedTapEnabled
+	oldCfg, oldFused, oldNarrow := activeConvConfig, conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled
 	defer func() {
-		activeConvConfig, conv1dFusedTapEnabled = oldCfg, oldFused
+		activeConvConfig, conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled = oldCfg, oldFused, oldNarrow
 	}()
 	conv1dFusedTapEnabled = true
+	conv1dTapNarrowTailsEnabled = true
 
 	kcNoSIMD := DefaultKernelConfig()
 	kcNoSIMD.UseSIMD = false

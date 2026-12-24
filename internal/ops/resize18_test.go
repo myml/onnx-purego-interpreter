@@ -287,7 +287,7 @@ func TestResizeKeepAspectRatioPolicy(t *testing.T) {
 
 // TestResizeAntialiasOpset18 验证 antialias：linear/cubic 下采样与 ONNX 参考实现一致；
 // v17 忽略该属性（无 antialias）；nearest+antialias 明确报错；并覆盖 pytorch_half_pixel 与
-// 其他未实现/非法选项的显式错误（exclude_outside 与 tf_crop_and_resize 已由专门测试覆盖）。
+// 其他未实现/非法选项的显式错误（exclude_outside、tf_crop_and_resize、half_pixel_symmetric 已由专门测试覆盖）。
 func TestResizeAntialiasOpset18(t *testing.T) {
 	x := func() *tensor.Dense[float32] {
 		return opset18FloatTensor(tensor.Shape{1, 1, 4, 4}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
@@ -405,7 +405,6 @@ func TestResizeAntialiasOpset18(t *testing.T) {
 			name  string
 			attrs map[string]ir.AttrValue
 		}{
-			{"half_pixel_symmetric", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("half_pixel_symmetric")}},
 			{"invalid_coord_mode", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("bogus")}},
 			{"invalid_mode", map[string]ir.AttrValue{"mode": opset18String("bogus")}},
 		}
@@ -663,6 +662,97 @@ func TestResizeTFCropAndResize(t *testing.T) {
 		shortRoi := tensor.NewDense[float32](tensor.Shape{2}, []float32{0, 1})
 		if _, err := opResize(node, []tensor.Tensor{x, shortRoi, nil, sizes}); err == nil {
 			t.Fatal("short roi: expected error")
+		}
+	})
+}
+
+// TestResizeHalfPixelSymmetricOpset19 验证 Resize-19 的 half_pixel_symmetric 坐标模式：
+//   - stretch sizes 时 adjustment=1，与 half_pixel 相同；
+//   - keep_aspect_ratio_policy / scales 导致 outSize != scale*inSize 时按 ONNX-19 公式
+//     使用 adjustment=outSize/(scale*inSize)，与 ORT/Reference 数值一致；
+//   - 版本边界：Resize-18 及更早版本使用该模式明确报错（v19 才引入）。
+func TestResizeHalfPixelSymmetricOpset19(t *testing.T) {
+	x4 := func() *tensor.Dense[float32] {
+		return opset18FloatTensor(tensor.Shape{1, 1, 4, 4}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+	}
+	x34 := func() *tensor.Dense[float32] {
+		return opset18FloatTensor(tensor.Shape{1, 1, 3, 4}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+	}
+	x55 := func() *tensor.Dense[float32] {
+		return opset18FloatTensor(tensor.Shape{1, 1, 5, 5}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25)
+	}
+	axes := ir.AttrInts{Value: []int64{2, 3}}
+	attrs := func(extra map[string]ir.AttrValue) map[string]ir.AttrValue {
+		m := map[string]ir.AttrValue{
+			"mode":                           opset18String("linear"),
+			"coordinate_transformation_mode": opset18String("half_pixel_symmetric"),
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+
+	t.Run("stretch_sizes_equals_half_pixel", func(t *testing.T) {
+		node := opset18Node("Resize", 19, attrs(map[string]ir.AttrValue{"axes": axes}), 1)
+		out, err := resizeRun(t, node, x4(), nil, []int64{2, 2})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		if !out.Shape().Equal(tensor.Shape{1, 1, 2, 2}) {
+			t.Fatalf("shape = %v", out.Shape())
+		}
+		assertClose(t, "Resize half_pixel_symmetric stretch", out.Data(), []float32{3.5, 5.5, 11.5, 13.5}, 1e-5)
+	})
+
+	t.Run("keep_aspect_not_larger", func(t *testing.T) {
+		node := opset18Node("Resize", 19, attrs(map[string]ir.AttrValue{
+			"axes":                     axes,
+			"keep_aspect_ratio_policy": opset18String("not_larger"),
+		}), 1)
+		out, err := resizeRun(t, node, x34(), nil, []int64{2, 2})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		// 输入 3x4，scale=min(2/3,2/4)=0.5，out=2x2；H 轴 adjustment=2/(0.5*3)=4/3，
+		// 与 half_pixel（结果为 3.5,5.5,9.5,11.5）不同。
+		if !out.Shape().Equal(tensor.Shape{1, 1, 2, 2}) {
+			t.Fatalf("shape = %v", out.Shape())
+		}
+		assertClose(t, "Resize half_pixel_symmetric keep not_larger", out.Data(), []float32{1.5, 3.5, 9.5, 11.5}, 1e-5)
+	})
+
+	t.Run("scales_fractional_output_truncation", func(t *testing.T) {
+		node := opset18Node("Resize", 19, attrs(map[string]ir.AttrValue{"axes": axes}), 1)
+		out, err := resizeRun(t, node, x55(), []float32{0.75, 0.75}, nil)
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		if !out.Shape().Equal(tensor.Shape{1, 1, 3, 3}) {
+			t.Fatalf("shape = %v, want [1 1 3 3]", out.Shape())
+		}
+		want := []float32{5, 6.333333, 7.666667, 11.666667, 13, 14.333333, 18.333333, 19.666667, 21}
+		assertClose(t, "Resize half_pixel_symmetric scales", out.Data(), want, 1e-5)
+	})
+
+	t.Run("nearest_keep_aspect", func(t *testing.T) {
+		node := opset18Node("Resize", 19, attrs(map[string]ir.AttrValue{
+			"axes":                     axes,
+			"keep_aspect_ratio_policy": opset18String("not_larger"),
+			"mode":                     opset18String("nearest"),
+			"nearest_mode":             opset18String("floor"),
+		}), 1)
+		out, err := resizeRun(t, node, x34(), nil, []int64{2, 2})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		assertClose(t, "Resize half_pixel_symmetric nearest", out.Data(), []float32{1, 3, 9, 11}, 1e-6)
+	})
+
+	t.Run("version_boundary_v18_rejected", func(t *testing.T) {
+		node := opset18Node("Resize", 18, attrs(map[string]ir.AttrValue{"axes": axes}), 1)
+		if _, err := resizeRun(t, node, x4(), nil, []int64{2, 2}); err == nil {
+			t.Fatal("v18 half_pixel_symmetric: expected error")
 		}
 	})
 }

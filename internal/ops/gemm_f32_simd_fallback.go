@@ -24,3 +24,11 @@ func conv1dF32FusedTapGemm(
 ) bool {
 	return false
 }
+
+// conv1dF32K1TapGemm 在默认/非 amd64 构建中不可用（调用方已用 SIMDEnabled 门控）。
+func conv1dF32K1TapGemm(
+	xData, wData, biasData, outData []float32,
+	N, C, L, OC, maxWorkers int,
+) bool {
+	return false
+}

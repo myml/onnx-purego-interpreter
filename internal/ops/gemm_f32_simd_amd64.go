@@ -438,6 +438,134 @@ func addBiasF32SIMDParallel(C, bias []float32, M, N, workers int) {
 // 与“按 tap 拆成 K 次 GEMM”相比：C 块的 load/store 从 K 次降为 1 次，且
 // 无需 wRepack；按 (ic,k) 顺序累加也与原 im2col GEMM 的 Kdim=ic*K+k 顺序一致。
 
+func conv1dTap2x16F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o0+8 : o0+16 : o0+16])
+	c3 := archsimd.LoadFloat32x8Slice(C[o1+8 : o1+16 : o1+16])
+	w0 := i * Cdim * K
+	w1 := w0 + Cdim*K
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		wBase := ic * K
+		for k := 0; k < K; k++ {
+			b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+			b1 := archsimd.LoadFloat32x8Slice(X[xBase+8 : xBase+16 : xBase+16])
+			a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k])
+			c0 = a0.MulAdd(b0, c0)
+			c2 = a0.MulAdd(b1, c2)
+			a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k])
+			c1 = a1.MulAdd(b0, c1)
+			c3 = a1.MulAdd(b1, c3)
+			xBase += dilation
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c1.StoreSlice(C[o1 : o1+8 : o1+8])
+	c2.StoreSlice(C[o0+8 : o0+16 : o0+16])
+	c3.StoreSlice(C[o1+8 : o1+16 : o1+16])
+}
+
+func conv1dTap2x8F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	w0 := i * Cdim * K
+	w1 := w0 + Cdim*K
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		wBase := ic * K
+		for k := 0; k < K; k++ {
+			b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+			a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k])
+			c0 = a0.MulAdd(b0, c0)
+			a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k])
+			c1 = a1.MulAdd(b0, c1)
+			xBase += dilation
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c1.StoreSlice(C[o1 : o1+8 : o1+8])
+}
+
+func conv1dTap4x4F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	c1 := archsimd.LoadFloat32x4Slice(C[o1 : o1+4 : o1+4])
+	c2 := archsimd.LoadFloat32x4Slice(C[o2 : o2+4 : o2+4])
+	c3 := archsimd.LoadFloat32x4Slice(C[o3 : o3+4 : o3+4])
+	w0 := i * Cdim * K
+	w1 := w0 + Cdim*K
+	w2 := w1 + Cdim*K
+	w3 := w2 + Cdim*K
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		wBase := ic * K
+		for k := 0; k < K; k++ {
+			b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+			a0 := archsimd.BroadcastFloat32x4(W[w0+wBase+k])
+			c0 = a0.MulAdd(b0, c0)
+			a1 := archsimd.BroadcastFloat32x4(W[w1+wBase+k])
+			c1 = a1.MulAdd(b0, c1)
+			a2 := archsimd.BroadcastFloat32x4(W[w2+wBase+k])
+			c2 = a2.MulAdd(b0, c2)
+			a3 := archsimd.BroadcastFloat32x4(W[w3+wBase+k])
+			c3 = a3.MulAdd(b0, c3)
+			xBase += dilation
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+	c1.StoreSlice(C[o1 : o1+4 : o1+4])
+	c2.StoreSlice(C[o2 : o2+4 : o2+4])
+	c3.StoreSlice(C[o3 : o3+4 : o3+4])
+}
+
+func conv1dTap2x4F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	c1 := archsimd.LoadFloat32x4Slice(C[o1 : o1+4 : o1+4])
+	w0 := i * Cdim * K
+	w1 := w0 + Cdim*K
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		wBase := ic * K
+		for k := 0; k < K; k++ {
+			b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+			a0 := archsimd.BroadcastFloat32x4(W[w0+wBase+k])
+			c0 = a0.MulAdd(b0, c0)
+			a1 := archsimd.BroadcastFloat32x4(W[w1+wBase+k])
+			c1 = a1.MulAdd(b0, c1)
+			xBase += dilation
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+	c1.StoreSlice(C[o1 : o1+4 : o1+4])
+}
+
+func conv1dTap1x4F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	w0 := i * Cdim * K
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		wBase := ic * K
+		for k := 0; k < K; k++ {
+			b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+			a0 := archsimd.BroadcastFloat32x4(W[w0+wBase+k])
+			c0 = a0.MulAdd(b0, c0)
+			xBase += dilation
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+}
+
 func conv1dTap4x16F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
 	o0 := i*N + j
 	o1 := o0 + N
@@ -621,6 +749,55 @@ func conv1dTap1x8F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
 	c0.StoreSlice(C[o0 : o0+8 : o0+8])
 }
 
+// conv1dTapRowsF32 计算 C 的前 rows 行（1..4）在列 [jLo,jHi) 上的结果：
+// 按 rows 拆成 4/2/1 行内核组合；权重 W 与输出 C 的 row 0 都对应本组起始行
+// （调用方负责切片 W/C）。jLo/jHi 为 4 的倍数（列由 16/8 块 + 可选 4 列 128-bit
+// 尾内核覆盖，无标量尾）。
+// X 为 xp 的起点，xpLen 是 X 的行 stride，N 是 C 的行 stride。
+func conv1dTapRowsF32(X, W, C []float32, rows, Cdim, K, dilation, xpLen, N, jLo, jHi int) {
+	i := 0
+	if rows >= 4 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dTap4x16F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dTap4x8F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dTap4x4F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		i += 4
+		rows -= 4
+	}
+	if rows >= 2 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dTap2x16F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dTap2x8F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dTap2x4F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		i += 2
+		rows -= 2
+	}
+	if rows >= 1 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dTap1x16F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dTap1x8F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dTap1x4F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+	}
+}
+
 // conv1dF32FusedTapGemm 是 stride=1、group=1 dense conv1d 的 tap 融合实现：
 // 一次构造 xp，按输出通道行并行；每个 4x16/4x8/1x16 输出块的所有 (ic,k)
 // 累加都在寄存器中完成，C 只 load/store 一次；权重保持原始 [OC][C][K] 布局。
@@ -642,11 +819,15 @@ func conv1dF32FusedTapGemm(
 	if xpLen <= 0 {
 		return false
 	}
-	// 输出列数向上取整到 8 的倍数（4x16/4x8 与 1x16/1x8 覆盖全部列，无需标量
-	// 列尾）。outL%8!=0 时先写入每 worker 的小 scratch（4×paddedN），再仅复制
-	// 前 outL 列到真实输出；额外计算最多 7 列，避免了 im2col、权重重排以及
-	// C 输出块的 K 次 load/store。
+	// 输出列数向上取整到 4（窄尾）或 8（宽尾）的倍数；16/8 块之后若有 4 列
+	// 余数，用 128-bit 的 4x4/2x4/1x4 尾内核（N150 的 256-bit AVX2 为双 128-bit
+	// uop，尾块用 128-bit 可少用 uop）。paddedN!=outL 时先写入 worker 私有
+	// scratch（4×paddedN），再仅复制前 outL 列；无标量列尾，避免了 im2col、
+	// 权重重排以及 C 输出块的 K 次 load/store。
 	paddedN := (outL + 7) &^ 7
+	if conv1dTapNarrowTailsEnabled {
+		paddedN = (outL + 3) &^ 3
+	}
 	xpStride := paddedN + (K-1)*dilation // 每行 xp 的行距；[xpLen,xpStride) 为 0
 	xp := getFloat32Scratch(C * xpStride)
 	defer putFloat32Scratch(xp)
@@ -681,71 +862,93 @@ func conv1dF32FusedTapGemm(
 			}
 		}
 		oSlice := outData[n*OC*outL : (n+1)*OC*outL]
-		// 以 4 行为一个组动态分配给 worker（不能用 forEachRangeParallel(OC)：
+		// 以 4 行为一组动态分配给 worker（不能用 forEachRangeParallel(OC)：
 		// 它在 OC<1024 时只开 1 个 worker，TTS 的 OC 通常 ≤768）。
-		nGroups := (OC + 3) / 4
+		const groupSize = 4
+		nGroups := (OC + groupSize - 1) / groupSize
 		forEachIndexParallel(nGroups, maxWorkers, func(gi int) {
-			i0 := gi * 4
-			iEnd := min(i0+4, OC)
+			i0 := gi * groupSize
+			rows := min(groupSize, OC-i0)
+			wGroup := wData[i0*C*K:]
 			if paddedN == outL {
-				// 直接写真实输出（outL 已是 8 的倍数，C 块初始为 0）。
-				if iEnd-i0 == 4 {
-					j := 0
-					for ; j+15 < outL; j += 16 {
-						conv1dTap4x16F32(xp, wData, oSlice, i0, j, C, K, dilation, xpStride, outL)
-					}
-					for ; j+7 < outL; j += 8 {
-						conv1dTap4x8F32(xp, wData, oSlice, i0, j, C, K, dilation, xpStride, outL)
-					}
-					return
-				}
-				for i := i0; i < iEnd; i++ {
-					j := 0
-					for ; j+15 < outL; j += 16 {
-						conv1dTap1x16F32(xp, wData, oSlice, i, j, C, K, dilation, xpStride, outL)
-					}
-					for ; j+7 < outL; j += 8 {
-						conv1dTap1x8F32(xp, wData, oSlice, i, j, C, K, dilation, xpStride, outL)
-					}
-				}
+				// 直接写真实输出（outL 是 8 的倍数，C 块初始为 0）。
+				conv1dTapRowsF32(xp, wGroup, oSlice[i0*outL:], rows, C, K, dilation, xpStride, outL, 0, outL)
 				return
 			}
 			// 列数非 8 倍数：先算到 scratch，再复制前 outL 列。
-			// 注意权重从 wData[i0*C*K:] 切片传入（kernel 的 i=0 对应组内/w 起点），
-			// 而 C 的行号 0..3 对应 scratch；这样输出行与权重行保持对齐。
 			buf := make([]float32, 4*paddedN)
-			if iEnd-i0 == 4 {
-				clear(buf)
-				wGroup := wData[i0*C*K:]
-				j := 0
-				for ; j+15 < paddedN; j += 16 {
-					conv1dTap4x16F32(xp, wGroup, buf, 0, j, C, K, dilation, xpStride, paddedN)
-				}
-				for ; j+7 < paddedN; j += 8 {
-					conv1dTap4x8F32(xp, wGroup, buf, 0, j, C, K, dilation, xpStride, paddedN)
-				}
-				for r := 0; r < 4; r++ {
-					copy(oSlice[(i0+r)*outL:(i0+r)*outL+outL], buf[r*paddedN:r*paddedN+outL])
-				}
-				return
-			}
-			for i := i0; i < iEnd; i++ {
-				clear(buf[:paddedN])
-				wRow := wData[i*C*K:]
-				j := 0
-				for ; j+15 < paddedN; j += 16 {
-					conv1dTap1x16F32(xp, wRow, buf, 0, j, C, K, dilation, xpStride, paddedN)
-				}
-				for ; j+7 < paddedN; j += 8 {
-					conv1dTap1x8F32(xp, wRow, buf, 0, j, C, K, dilation, xpStride, paddedN)
-				}
-				copy(oSlice[i*outL:(i+1)*outL], buf[:outL])
+			clear(buf[:rows*paddedN])
+			conv1dTapRowsF32(xp, wGroup, buf, rows, C, K, dilation, xpStride, paddedN, 0, paddedN)
+			for r := 0; r < rows; r++ {
+				copy(oSlice[(i0+r)*outL:(i0+r)*outL+outL], buf[r*paddedN:r*paddedN+outL])
 			}
 		})
 	}
 	if biasData != nil {
 		for n := 0; n < N; n++ {
 			addBiasF32SIMDParallel(outData[n*OC*outL:(n+1)*OC*outL], biasData, OC, outL, maxWorkers)
+		}
+	}
+	return true
+}
+
+// conv1dF32K1TapGemm 是 1x1、stride=1、无 pad、group=1 conv1d 的 tap 融合
+// 快速路径（K=1）：输入切片 [C,L] 直接作为 X，无 im2col、无 B panel、无权重
+// 重排；L%8!=0 时只在 scratch 中把每行补零到 8 列，输出写入每 worker 的
+// scratch 后仅复制前 L 列。只在 SIMD + tiled 构建中由 conv1dF32Fast 调用。
+func conv1dF32K1TapGemm(
+	xData, wData, biasData, outData []float32,
+	N, C, L, OC, maxWorkers int,
+) bool {
+	if !simdCPUAvailable() {
+		return false
+	}
+	if C <= 0 || OC <= 0 || L <= 0 {
+		return false
+	}
+	if activeConvConfig == nil || !activeConvConfig.SIMDEnabled() || !activeConvConfig.TiledGEMMEnabled() {
+		return false
+	}
+	const groupSize = 4
+	nGroups := (OC + groupSize - 1) / groupSize
+	paddedN := (L + 7) &^ 7
+	if conv1dTapNarrowTailsEnabled {
+		paddedN = (L + 3) &^ 3
+	}
+	if paddedN == L {
+		for n := 0; n < N; n++ {
+			xSlice := xData[n*C*L : (n+1)*C*L]
+			oSlice := outData[n*OC*L : (n+1)*OC*L]
+			forEachIndexParallel(nGroups, maxWorkers, func(gi int) {
+				i0 := gi * groupSize
+				rows := min(groupSize, OC-i0)
+				conv1dTapRowsF32(xSlice, wData[i0*C:], oSlice[i0*L:], rows, C, 1, 1, L, L, 0, L)
+			})
+		}
+	} else {
+		xp := getFloat32Scratch(C * paddedN)
+		defer putFloat32Scratch(xp)
+		for n := 0; n < N; n++ {
+			clear(xp)
+			for ic := 0; ic < C; ic++ {
+				copy(xp[ic*paddedN:ic*paddedN+L], xData[(n*C+ic)*L:(n*C+ic+1)*L])
+			}
+			oSlice := outData[n*OC*L : (n+1)*OC*L]
+			forEachIndexParallel(nGroups, maxWorkers, func(gi int) {
+				i0 := gi * groupSize
+				rows := min(groupSize, OC-i0)
+				buf := make([]float32, 4*paddedN)
+				clear(buf[:rows*paddedN])
+				conv1dTapRowsF32(xp, wData[i0*C:], buf, rows, C, 1, 1, paddedN, paddedN, 0, paddedN)
+				for r := 0; r < rows; r++ {
+					copy(oSlice[(i0+r)*L:(i0+r)*L+L], buf[r*paddedN:r*paddedN+L])
+				}
+			})
+		}
+	}
+	if biasData != nil {
+		for n := 0; n < N; n++ {
+			addBiasF32SIMDParallel(outData[n*OC*L:(n+1)*OC*L], biasData, OC, L, maxWorkers)
 		}
 	}
 	return true

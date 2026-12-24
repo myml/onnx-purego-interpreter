@@ -223,6 +223,7 @@ const (
 	splitNumOutputsSince      = 18
 	resizeInputsSince         = 11
 	resizeNewAttrsSince       = 18
+	resizeHalfPixelSymmetricSince = 19
 	clipInputsSince           = 11
 	topkInputsSince           = 10
 	reshapeAllowZeroSince     = 14
@@ -559,13 +560,14 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 			if version < resizeNewAttrsSince && hasAttr("axes", "antialias", "keep_aspect_ratio_policy") {
 				conflict(fmt.Sprintf("Resize opset %d has no axes/antialias/keep_aspect_ratio_policy attributes (added in opset 18)", version))
 			}
-			// 运行时已实现 axes/keep_aspect_ratio_policy/antialias/exclude_outside/tf_crop_and_resize；
+			// half_pixel_symmetric 自 Resize-19 引入；v11-18 使用该坐标模式为版本冲突。
+			if cm := node.GetAttrString("coordinate_transformation_mode", ""); cm == "half_pixel_symmetric" && version < resizeHalfPixelSymmetricSince {
+				conflict("Resize coordinate_transformation_mode=half_pixel_symmetric requires opset >= 19")
+			}
+			// 运行时已实现 axes/keep_aspect_ratio_policy/antialias/exclude_outside/tf_crop_and_resize/half_pixel_symmetric；
 			// 仅对仍会返回显式运行时错误的组合给出可恢复 warning。
 			if hasAttr("antialias") && node.GetAttrInt("antialias", 0) != 0 && node.GetAttrString("mode", "nearest") == "nearest" {
 				unsupported("Resize antialias=1 with mode=nearest is rejected by the runtime (antialias applies only to linear/cubic)")
-			}
-			if cm := node.GetAttrString("coordinate_transformation_mode", ""); cm == "half_pixel_symmetric" {
-				unsupported(fmt.Sprintf("Resize coordinate_transformation_mode=%q is not implemented (runtime returns an error)", cm))
 			}
 		}
 

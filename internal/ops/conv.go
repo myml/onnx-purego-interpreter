@@ -408,6 +408,21 @@ func conv1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *i
 // 默认 true；关闭后回退到原有 im2col col + gemmF32 路径（测试/对照用）。
 var conv1dFusedTapEnabled = true
 
+// conv1dK1TapEnabled 控制 1x1/pad=0/group=1 的 SIMD conv1d 是否使用 K=1 tap
+// 融合路径（默认 true）；关闭后回退到原 1x1 直通 GEMM 路径（A/B/测试用）。
+var conv1dK1TapEnabled = true
+
+// conv1dTapNarrowTailsEnabled 控制 tap 融合路径对 outL 尾列的列宽：true 时
+// 补齐到 4 的倍数并用 4 列 128-bit（Float32x4）尾内核（4x4/2x4/1x4），
+// false 时补齐到 8 的倍数（4x8/2x8/1x8）。默认 false：本机实测窄尾慢约 4%
+// （256-bit 广播增加抵消了 FMA uop 节省）；N150 可在构建前临时置 true 做 A/B。
+var conv1dTapNarrowTailsEnabled = false
+
+// conv1dParallelMinWork 是 conv1d 快速路径启用多 worker 的最小估算工作量
+// (ocPerGroup*outL*colSize)；默认 500k。调低可让较小层并行，但会增加
+// goroutine 启动/futex 开销，需按层大小与主机实测。
+var conv1dParallelMinWork = 500_000
+
 // conv1dF32Fast 用 im2col + float32 GEMM 计算 1-D 卷积（输入 [N,C,L]，
 // 权重 [OC, IC/group, K]，输出 [N,OC,outL]）。支持 stride、dilation、
 // 正向/负向（裁剪）pad、group 与 bias；返回 false 表示不适用，由调用方
@@ -460,12 +475,24 @@ func conv1dF32Fast(
 	// 实际 worker 数还受 ocPerGroup 行数限制。
 	maxWorkers := 1
 	work := ocPerGroup * outL * colSize
-	if work > 500_000 && (kc == nil || kc.UseParallelConv) {
+	if work > conv1dParallelMinWork && (kc == nil || kc.UseParallelConv) {
 		cfg := kc
 		if cfg == nil {
 			cfg = DefaultKernelConfig()
 		}
 		maxWorkers = cfg.Workers()
+	}
+
+	// 1x1、stride=1、无 pad、outL==L、group=1：SIMD 时直接走 tap 融合内核
+	// （K=1），输入切片本身是 [C,L]，无需 im2col/B panel/权重重排；L%8!=0 时
+	// 仅在 scratch 中补零到 8 列。group!=1 仍走下面的通用 GEMM。
+	if conv1dFusedTapEnabled && conv1dK1TapEnabled &&
+		K == 1 && stride == 1 && padLeft == 0 && padRight == 0 &&
+		outL == L && group == 1 && kc != nil && kc.SIMDEnabled() && kc.TiledGEMMEnabled() {
+		if conv1dF32K1TapGemm(xData, wData, biasData, outData,
+			N, C, L, OC, maxWorkers) {
+			return true
+		}
 	}
 
 	// 1x1、stride=1、无 pad、outL==L：每个 (n,g) 的输入切片本身就是

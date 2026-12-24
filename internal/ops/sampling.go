@@ -112,7 +112,10 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	switch coordMode {
 	case "asymmetric", "align_corners", "half_pixel", "pytorch_half_pixel", "tf_crop_and_resize":
 	case "half_pixel_symmetric":
-		return nil, fmt.Errorf("Resize: coordinate_transformation_mode=%q is not implemented", coordMode)
+		// half_pixel_symmetric 自 Resize-19 引入；v18 及更早版本明确版本冲突。
+		if node.OpsetVersion > 0 && node.OpsetVersion < 19 {
+			return nil, fmt.Errorf("Resize: coordinate_transformation_mode=half_pixel_symmetric requires opset >= 19")
+		}
 	default:
 		return nil, fmt.Errorf("Resize: invalid coordinate_transformation_mode %q", coordMode)
 	}
@@ -791,6 +794,17 @@ func resizeInputCoordScale(outCoord, inSize, outSize int, scale float64, coordMo
 		}
 		return float64(outCoord) * float64(inSize-1) / float64(outSize-1)
 	case "half_pixel":
+		return (float64(outCoord)+0.5)/scale - 0.5
+	case "half_pixel_symmetric":
+		// ONNX Resize-19: adjustment = outSize / (scale*inSize), center = inSize/2,
+		// offset = center*(1-adjustment), x_ori = offset + (x+0.5)/scale - 0.5。
+		if scale > 0 {
+			if outputWidth := scale * float64(inSize); outputWidth > 0 {
+				adjustment := float64(outSize) / outputWidth
+				offset := 0.5 * float64(inSize) * (1 - adjustment)
+				return offset + (float64(outCoord)+0.5)/scale - 0.5
+			}
+		}
 		return (float64(outCoord)+0.5)/scale - 0.5
 	case "pytorch_half_pixel":
 		// ONNX Resize: output_length > 1 时与 half_pixel 相同，否则取 0。
