@@ -1,6 +1,6 @@
-# cmd/wyoming-bridge：单二进制 Wyoming + Web UI + 进程内 MeloTTS/SenseVoice（原型）
+# cmd/wyoming-bridge：单二进制 Wyoming + Web UI + 进程内 MeloTTS/SenseVoice
 
-本目录把原 `/root/n150/wyoming-bridge` 服务整理进 fork，验证“**单个 Go 二进制同时提供
+本目录把原 `$OLD_BRIDGE` 服务整理进 fork，验证“**单个 Go 二进制同时提供
 Wyoming + Web UI + 进程内纯 Go TTS/ASR**”的可行性。
 
 - 默认仍是 **HTTP 后端**（FunASR OpenAI / MeloTTS OpenAI），行为与原 bridge 一致，不加载任何模型。
@@ -10,16 +10,16 @@ Wyoming + Web UI + 进程内纯 Go TTS/ASR**”的可行性。
   默认 HTTP 后端不受影响、不加载 VAD。
 - Web UI 的 `index.html` 通过 `//go:embed web/index.html` 内嵌，**从任意工作目录启动都可访问**；
   Wyoming 与 HTTP UI 由同一个进程监听。
-- **尚未部署 N150**；生产 `/root/n150/wyoming-bridge` 与 N150 均未改动。这是原型，不是最终
-  生产形态（见“遗留/限制”）。
+- **生产状态**：N150 生产端口 10300/7860 已切纯 Go SIMD 试运行（MeloTTS + SenseVoice int8 + VAD）；Python 两服务保留回滚。当前为试运行，正式质量/稳定性验收仍在继续；本目录同时保留默认 HTTP 后端的回滚兼容。
 - 与 `cmd/voice-api`（OpenAI 兼容 voice-api）互补；本目录只做 bridge 进程内后端。
+
 
 ## 构建与运行
 
 在 fork 根目录执行（Go 1.26+）：
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
+cd $LOCAL_REPO
 go build ./cmd/wyoming-bridge           # 生成当前目录下的 wyoming-bridge
 go build -o /tmp/wyoming-bridge ./cmd/wyoming-bridge   # 或指定输出到别处
 ```
@@ -48,13 +48,13 @@ go run ./cmd/wyoming-bridge \
 
 ```bash
 go run ./cmd/wyoming-bridge \
-  -tts-backend=go -melotts-dir=/root/n150/work/tts-model \
+  -tts-backend=go -melotts-dir=$LOCAL_WORK/tts-model \
   -asr-backend=http \
   -listen 127.0.0.1:18301 -ui-listen 127.0.0.1:17861 \
   -settings-file /tmp/wb-go-tts.json
 ```
 
-本机模型目录：`/root/n150/work/tts-model`（含 `model.onnx`、`lexicon.txt`、`tokens.txt`、
+本机模型目录：`$LOCAL_WORK/tts-model`（含 `model.onnx`、`lexicon.txt`、`tokens.txt`、
 `date.fst`/`number.fst`/`phone.fst`/`new_heteronym.fst`）。N150 默认路径是
 `/opt/light-tts/models/vits-melo-tts-zh_en`（尚未在本原型中部署/验证）。
 
@@ -63,7 +63,7 @@ go run ./cmd/wyoming-bridge \
 ```bash
 go run ./cmd/wyoming-bridge \
   -asr-backend=go -asr-model=int8 \
-  -sensevoice-dir=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  -sensevoice-dir=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   -tts-backend=http \
   -listen 127.0.0.1:18302 -ui-listen 127.0.0.1:17862 \
   -settings-file /tmp/wb-go-asr.json
@@ -77,8 +77,8 @@ go run ./cmd/wyoming-bridge \
 ```bash
 GOMEMLIMIT=2GiB go run ./cmd/wyoming-bridge \
   -tts-backend=go -asr-backend=go -asr-model=int8 \
-  -melotts-dir=/root/n150/work/tts-model \
-  -sensevoice-dir=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  -melotts-dir=$LOCAL_WORK/tts-model \
+  -sensevoice-dir=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   -listen 127.0.0.1:18300 -ui-listen 127.0.0.1:17860 \
   -settings-file /tmp/wb-go-both.json
 ```
@@ -238,7 +238,7 @@ WAV 响应 44100Hz/mono/16-bit；流式响应头 `X-Audio-Sample-Rate: 44100`、
    Wyoming/UI 的上游 44.1k 等格式转换也仍由调用方/ffmpeg 负责。
 2. **单二进制收尾方向**：把 ffmpeg 替换为纯 Go 解码/重采样，或明确前端只收 16k WAV/PCM；
    将 go 后端设为默认并停止部署 Python 服务；在 N150 上实测后再切流量。
-3. **未部署 N150**：`/opt/light-tts/models/...`、`/opt/asr-go/models/...` 本次未部署/未改动；
+3. **已部署 N150 生产试运行**：`/opt/light-tts/models/...`、`/opt/asr-go/models/...` 本次未部署/未改动；
    N150 上的纯 Go RTF/内存未测。TTS 慢；ASR 长音频已默认分段（本机 int8 42 s 峰值 ~2.98 GB、
    40.8 s），但 N150 绝对耗时预计慢 2–3 倍，当前仍不能直接替代现网。
 4. **ASR 精度/文本差异**：int8 可能退化；`stt/sensevoice` 与 FunASR 解码/后处理不同；替换前
@@ -259,7 +259,7 @@ WAV 响应 44100Hz/mono/16-bit；流式响应头 `X-Audio-Sample-Rate: 44100`、
 默认（不加载模型）：
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
+cd $LOCAL_REPO
 go test ./cmd/wyoming-bridge -v -count=1
 ```
 
@@ -271,25 +271,25 @@ go test ./cmd/wyoming-bridge -v -count=1
 go 后端模型烟测（门控、默认 Skip、串行、不要并发；**各模型 smoke 不要彼此并发或与其它重任务同时跑**）：
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
+cd $LOCAL_REPO
 # TTS：只加载 MeloTTS；"。" 极短输入
-BRIDGE_GO_SMOKE=1 MELOTTS_SMOKE_DIR=/root/n150/work/tts-model GOMEMLIMIT=2GiB \
+BRIDGE_GO_SMOKE=1 MELOTTS_SMOKE_DIR=$LOCAL_WORK/tts-model GOMEMLIMIT=2GiB \
   go test ./cmd/wyoming-bridge -run '^TestGoTTSSmoke$' -v -count=1 -timeout 240s
 
 # ASR：只加载 int8 SenseVoice；2s zh.wav，预期 "开饭时间"
 BRIDGE_GO_SMOKE=1 \
-  SENSEVOICE_SMOKE_DIR='/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17' \
+  SENSEVOICE_SMOKE_DIR='$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17' \
   GOMEMLIMIT=2GiB go test ./cmd/wyoming-bridge -run '^TestGoASRSmoke$' -v -count=1 -timeout 180s
 
 # 双 go 联合：同一 bridge 同时加载两模型（本机峰值 ~2.3GB；8GB 机器谨慎，勿并发）
-BRIDGE_GO_BOTH_SMOKE=1 MELOTTS_SMOKE_DIR=/root/n150/work/tts-model \
-  SENSEVOICE_SMOKE_DIR='/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17' \
+BRIDGE_GO_BOTH_SMOKE=1 MELOTTS_SMOKE_DIR=$LOCAL_WORK/tts-model \
+  SENSEVOICE_SMOKE_DIR='$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17' \
   GOMEMLIMIT=3GiB go test ./cmd/wyoming-bridge -run '^TestGoBothSmoke$' -v -count=1 -timeout 240s
 
 # 长音频 42 s 分段（只加载 go ASR + VAD；本机 int8 峰值 ~2.98GB、~40.8 s；独立进程、串行）
 BRIDGE_GO_LONG_SMOKE=1 GOMEMLIMIT=3GiB \
-  SENSEVOICE_SMOKE_DIR='/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17' \
-  SENSEVOICE_LONG_WAV='/root/n150/work/models/sensevoice/audios/long_3x13s_42s.wav' \
+  SENSEVOICE_SMOKE_DIR='$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17' \
+  SENSEVOICE_LONG_WAV='$LOCAL_WORK/models/sensevoice/audios/long_3x13s_42s.wav' \
   go test ./cmd/wyoming-bridge -run '^TestGoASRLongSmoke$' -v -count=1 -timeout 4m
 ```
 
@@ -332,4 +332,23 @@ BRIDGE_GO_LONG_SMOKE=1 GOMEMLIMIT=3GiB \
 - `README.md`：本文件。
 
 未改 fork 其它代码（`tts/`、`stt/`、`onnx/`、`internal/`、`cmd/voice-api` 等）；无需修改根
-`go.mod`；未改 `/root/n150/wyoming-bridge`；未碰 N150；未 commit。
+`go.mod`；未改 `$OLD_BRIDGE`；未碰 N150；未 commit。
+
+## Web 流式 ASR 会话（伪流式，VAD 分段）
+
+Web UI 不再由前端固定每 2 秒切录音。浏览器用 Web Audio 采集 PCM（重采样到 16 kHz/单声道/16-bit），持续 POST 原始 PCM 块；后端用在线 Silero VAD（`stt/vad.Stream`）按静音边界切段，再由现有 SenseVoice 识别并返回累计文本：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/asr/stream` | 创建会话，返回 `{"session_id":"..."}`；最多 8 个活跃会话，空闲 2 分钟过期 |
+| POST | `/api/asr/stream/{id}/chunk` | body 为 raw PCM16LE（16 kHz 单声道，偶数长度，单块 ≤64KB），返回 `{"text":"...","final":false}` |
+| POST | `/api/asr/stream/{id}/finish` | 冲洗尾段并返回最终文本 `{"text":"...","final":true}`，随后删除会话 |
+| DELETE | `/api/asr/stream/{id}` | 取消会话 |
+
+保护与边界：
+
+- 单个会话 PCM 上限 60 秒；会话创建过多返回 429，UI ASR/TTS 并发槽位被占用返回 429 + `Retry-After`；
+- VAD 优先（Silero ONNX）；Silero 失败/缺失回退能量；VAD 判静音但能量明显时连续 4 帧（128 ms）能量覆盖；
+- 连续语音最长 4s 强制出段；流式 UI 的静音阈值 0.6s（离线长音频仍用 1.0s）；
+- `finish` 时若整个会话没有出过文本但音频有能量（RMS≥0.001），对整段兜底识别一次；纯静音不触发，避免静音被解码成短 token；
+- 原 `/api/asr`（整文件 multipart）仍保留；旧 UI/外部客户端兼容，但同样受并发槽位/大小限制。

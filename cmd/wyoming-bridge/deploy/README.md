@@ -1,38 +1,19 @@
-# N150 部署清单（生产端口已切纯 Go 试运行；Python 保留回滚）
+# N150 部署清单（纯 Go 生产试运行；Python 保留回滚）
 
-本目录是 `cmd/wyoming-bridge` 的 **N150 落地准备材料**：systemd 示例、Go 构建/并排安装说明、
-模型目录规划、并行验证/切换/回滚步骤。
+本目录是 `cmd/wyoming-bridge` 的 N150 落地材料：systemd 示例、构建/并排安装、模型目录、
+并行验证、切换与回滚步骤。
 
-> **2026-12-24 状态**：已执行**非生产预览**（备用端口 11300/17860 + 独立 settings），
-> 上传二进制/int8 模型/VAD 到新目录，实测后已停止预览进程；**未改生产 `/root/n150/wyoming-bridge`、
-> 生产 unit/端口/settings，未切生产**。预览结果见 §5.1。生产切换前仍需评估性能/验收。
+> **当前状态（2026-12-25）**：N150 生产端口 10300/7860 已切纯 Go SIMD 试运行（MeloTTS + SenseVoice int8 + VAD 同一进程），Python 两服务保留作回滚；unit 保留 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`。最近完整 Wyoming 复测（第 18 阶段，新 SIMD `093b9fb3…4080` / default `7fd031d4…c436`）：TTS 短句 0.211s / v00 0.760s（RTF≈0.744）/ 流式 0.896s；ASR 0.834 / 4.991 / 14.361s；FAILURES 0；峰值 RSS 2.673GB。备份 `wyoming-bridge-simd-fa18ca79`、`wyoming-bridge-default-69bd47bd`、`wyoming-bridge.service.before-stage18`。当前为试运行，正式质量/稳定性验收仍需继续；已知限制与最新二进制 SHA 见仓库根目录当前状态与本地忽略的 `docs/LOCAL_ENV.local.md`。
+>
+> **占位符约定**：仓库文档中的 `$N150_HOST`、`$N150_USER`、`$LOCAL_REPO`、`$LOCAL_WORK`、`$OLD_BRIDGE`、`$N150_BACKUP` 都是占位符；真实内网 IP、SSH 命令和本地路径保存在 git 忽略的 `docs/LOCAL_ENV.local.md`，不要提交。历史阶段章节（§5 及之后）保留为记录，若与本节冲突以本节为准。
 
-> **最新（2026-12-24 第十四阶段）**：新 SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d` 完成非生产预览（11300/17860、独立 settings、`GOMEMLIMIT=3GiB GOMAXPROCS=4`；已停止）：TTS `。` **0.317s**、v00 **1.257s（RTF≈1.23，仍约 1.2x 实时）**、流式 **1.379s**；ASR 2s **0.825s**、13.6s **5.550s**、42s **18.266s**（RTF≈0.41–0.44），文本全匹配、FAILURES 0、峰值 RSS 3.361GB；生产 10300/7860、三服务、settings 未变；未切生产；TTS no-go、ASR 当前 no-go 维持。上一版 `4eee82f6…`（第十三阶段前）TTS 0.424/1.317/1.446s、ASR 0.903/5.823/19.298s。本轮修复默认未启用 Profiler 的逐节点 `ReadMemStats` 开销（见 CHANGELOG/MODEL）；本机 `tts-e2e` 419.0ms、短句 120.9–128.8ms；与优化前 bit-identical。此前“B 已到上限”为当时结论，已修正；仍不做 INT8/量化/汇编（用户选 B）。
+## 1. N150 环境事实
 
-> **最新（2026-12-24 第十五阶段）**：生产端口 10300/7860 已按用户要求切到纯 Go（SIMD `8a92b7f9…7276e2`、default `cf64cc74…3c736`），Python 两服务保留运行作回滚；unit 已加 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`；备份 `/root/n150-backup-go-cutover/`。15:01 曾因峰值 6.4GB 被 OOM 杀（systemd 自动重启，见 CHANGELOG）；之后落地内存规划（最后使用释放槽位）与 conv 列块并行：N150 三句单跑 maxrss 3012→1465MB、生产完整测试峰值 RSS 5.88→2.533GB；生产复测 TTS 0.316/1.279/1.389s（v00 RTF≈1.25，不写已实时）、ASR 0.781/4.939/14.475s、文本全匹配 FAILURES 0、页面 7860/10300 正常。正式 TTS no-go、ASR no-go 结论维持；当前为试运行，未回滚 Python。覆盖运行中二进制须上传 `.new` 后 `mv`，直接覆盖会 ETXTBSY。
-
-> **最新（2026-12-25 第十六阶段）**：运行期 float32 缓冲区池已部署；新 SIMD `e1a28aba…071a`、default `926ea60b…41ed`。生产复测 TTS 0.305/1.250/1.382s、ASR 0.851/4.978/14.343s、FAILURES 0、峰值 RSS 2.590GB（略高于 2.533GB，仍安全）；`GOMEMLIMIT=3GiB`/`GOMAXPROCS=4` 保留；Python 保留回滚。VAD 小形状 Conv 输出必须零初始化（池化回归修复），Slice 暂不池化；备份 `wyoming-bridge-simd-8a92b7f9`、`wyoming-bridge.service.before-stage16`。
-
-> **最新（2026-12-25 第十七阶段）**：5x16 热块 AVX2+FMA Go 汇编已部署（仅 SIMD 构建）；新 SIMD `fa18ca79…67bd`、default `69bd47bd…d248`。生产复测 TTS 0.224/0.761/0.864s（v00 RTF≈0.745，首次快于实时）、ASR 0.836/4.968/14.417s、FAILURES 0、峰值 RSS 2.580GB；备份 `wyoming-bridge-simd-e1a28aba`、`wyoming-bridge.service.before-stage17`；GOMEMLIMIT=3GiB/GOMAXPROCS=4 保留；Python 保留回滚。仅 5x16 试验，其它算子/ASR 未汇编；默认构建纯 Go。
-
-## 1. N150 只读核查事实（2026-12-24，供决策）
-
-- 主机：`speech-test`（4 核 Intel N150，AVX2/FMA，无 AVX512）；内存 **8192MB**（约 6721MB
-  available，2GB swap）；根分区仅 **3.5G 可用**。
-- Go：只有 **go1.24.4**（`/usr/bin/go`），没有其它 Go；本 fork `go.mod` 要求 Go 1.26+
-  （`go 1.26.1`），**不能**用系统 Go 构建。
-- 现有桥：`wyoming-bridge.service`，二进制
-  `/opt/light-tts/wyoming-bridge/wyoming-bridge`，参数：
-  `-listen 0.0.0.0:10300 -ui-listen 0.0.0.0:7860 -asr-url http://127.0.0.1:8001/v1/audio/transcriptions -asr-model sensevoice -tts-url http://127.0.0.1:7861/v1/audio/speech -tts-model melotts -tts-voice zh_CN -settings-file /var/lib/wyoming-bridge/settings.json`
-- 现网 ASR：`/opt/asr/bin/funasr-server --model sensevoice --device cpu`（`funasr-openai.service`，
-  `127.0.0.1:8001`，RSS 约 1.2GB）；现网 TTS：`melo-tts-api.service`
-  （`/opt/light-tts/melo-tts-api/app.py`，`127.0.0.1:7861`）。
-- TTS 模型：`/opt/light-tts/models/vits-melo-tts-zh_en` **已有**，可直接复用。
-- ASR 模型：N150 **没有** sherpa-onnx SenseVoice ONNX 模型；纯 Go ASR 需从开发机上传
-  `model.int8.onnx` + `tokens.txt`（约 **240MB**），放到 `/opt/asr-go/models/sensevoice`。
-- 根分区 3.5G：上传 int8 模型（239,233,841B）后仍约 3.2G 余量；**不要**上传 fp32 895MB
-  模型或整份 Go 模块缓存；建议在开发机交叉编译，只上传二进制 + int8 ASR 模型 + 本 deploy 文档。
-- 当前 Go 1.24.4、/usr/bin/go 与 Python 服务保持不动；纯 Go 预览用独立二进制/独立 unit。
+- 主机：`speech-test`（4 核 Intel N150，AVX2/FMA，无 AVX-512），内存 8192MB，根分区约 16GB（剩余空间以现场 `df -h /` 为准）。
+- 系统 Go 只有 go1.24.4（`/usr/bin/go`）；本 fork `go.mod` 要求 Go 1.26+，因此在开发机（Go 1.26.8）交叉编译后上传。
+- 当前生产：`wyoming-bridge.service` 运行 `wyoming-bridge-simd`，参数含 `-listen 0.0.0.0:10300 -ui-listen 0.0.0.0:7860 -tts-backend=go -asr-backend=go -asr-model=int8`；Python `funasr-openai`（127.0.0.1:8001）与 `melo-tts-api`（127.0.0.1:7861）保留作回滚。
+- TTS 模型目录已有；ASR 模型使用 int8 ONNX + tokens + VAD；模型路径见 §2。不要把 fp32 SenseVoice（约 895MB）上传到剩余空间有限的根分区，除非确认磁盘空间。
+- N150 已安装 `qemu-user` 10.0.13，仅用于 arm64 交叉测试的 QEMU 数值验证，不用于性能测试。
 
 ## 2. 目标布局
 
@@ -58,7 +39,7 @@
 开发机（Go 1.26.8；fork 根目录）：
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
+cd $LOCAL_REPO
 
 # 默认构建（im2col+GEMM，无 SIMD 依赖；N150 保底）
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
@@ -130,7 +111,7 @@ rm -rf /tmp/onnx-purego-interpreter /tmp/gomodcache /opt/go1.26.8
 
 ```bash
 # 开发机
-scp cmd/wyoming-bridge/deploy/tts-models.sha256 root@192.168.0.111:/tmp/tts-models.sha256
+scp cmd/wyoming-bridge/deploy/tts-models.sha256 $N150_USER@$N150_HOST:/tmp/tts-models.sha256
 # N150
 cd /opt/light-tts/models/vits-melo-tts-zh_en
 sha256sum -c /tmp/tts-models.sha256
@@ -138,7 +119,7 @@ sha256sum -c /tmp/tts-models.sha256
 
 ### 4.2 SenseVoice（新增上传；只传 int8）
 
-来源（本机）：`/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/`
+来源（本机）：`$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/`
 （fp32 与 int8 同目录；来源为 sherpa-onnx release 2024-07-17，模型文件 SHA 与 HuggingFace LFS
 oid 一致，见 `work/models/sensevoice/SHA256SUMS`）。
 
@@ -154,14 +135,14 @@ fp32 `model.onnx`（937,617,178B）和 fp16；只上传：
 完整校验值见 `deploy/asr-models.sha256`。上传示例（在开发机执行；本次未执行）：
 
 ```bash
-SRC=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
-ssh root@192.168.0.111 'install -d -m 0755 /opt/asr-go/models/sensevoice/test_wavs /opt/asr-go/models/sensevoice/vad'
-scp "$SRC/model.int8.onnx" "$SRC/tokens.txt" root@192.168.0.111:/opt/asr-go/models/sensevoice/
-scp "$SRC/test_wavs/zh.wav" root@192.168.0.111:/opt/asr-go/models/sensevoice/test_wavs/
-scp /root/n150/work/models/sensevoice/vad/silero_vad.onnx root@192.168.0.111:/opt/asr-go/models/sensevoice/vad/
-scp cmd/wyoming-bridge/deploy/asr-models.sha256 root@192.168.0.111:/tmp/asr-models.sha256
+SRC=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
+ssh $N150_USER@$N150_HOST 'install -d -m 0755 /opt/asr-go/models/sensevoice/test_wavs /opt/asr-go/models/sensevoice/vad'
+scp "$SRC/model.int8.onnx" "$SRC/tokens.txt" $N150_USER@$N150_HOST:/opt/asr-go/models/sensevoice/
+scp "$SRC/test_wavs/zh.wav" $N150_USER@$N150_HOST:/opt/asr-go/models/sensevoice/test_wavs/
+scp $LOCAL_WORK/models/sensevoice/vad/silero_vad.onnx $N150_USER@$N150_HOST:/opt/asr-go/models/sensevoice/vad/
+scp cmd/wyoming-bridge/deploy/asr-models.sha256 $N150_USER@$N150_HOST:/tmp/asr-models.sha256
 # 在 N150 校验（在目标目录执行，清单内是相对文件名）
-ssh root@192.168.0.111 'cd /opt/asr-go/models/sensevoice && sha256sum -c /tmp/asr-models.sha256'
+ssh $N150_USER@$N150_HOST 'cd /opt/asr-go/models/sensevoice && sha256sum -c /tmp/asr-models.sha256'
 ```
 
 权限/只读：
@@ -195,14 +176,14 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
 - 本机是 AMD Zen5，N150 是 4×Gracemont；N150 的实测见 §5.1。
 - 参考（第八阶段最新值）：本机单 TTS `"。"` SIMD **完整 176.6ms（多次 173–174ms）**、默认 1.039–1.124s；v00 SIMD **完整 515ms（多次 489–524ms）**、默认 3.80–3.99s；`a。` SIMD **184.4ms**、默认 1.171–1.357s；ASR int8 SIMD 2s **0.319/0.336s**、13.6s 整段 **1.679s**、13.6s 分段 **1.825s/2.687GB**（默认 2s 0.604/0.636s、13.6s 3.616s；见 `tts/melotts/README.md` 与 `stt/sensevoice/PERF.md`）。上表联合烟测采集于 VAD/ConvTranspose 与后续优化之前的阶段，耗时偏保守。
 
-### 5.1 N150 非生产预览实测（第十二阶段，最新二进制；已完成，未切生产）
+### 5.1 N150 非生产预览实测（第十二阶段，最新二进制；已完成，当前为生产试运行（Python 保留回滚））
 
 环境：N150 `speech-test`（4 核 Intel N150，AVX2/FMA），最新 SIMD 二进制
 `/opt/light-tts/wyoming-bridge-purego/wyoming-bridge-simd`（SHA256 `4eee82f6…5defed`；
 同轮默认二进制 `f024f404…12152f`，本轮未单独 N150 实测），双 go 后端、int8 ASR、Silero VAD、
 `GOMEMLIMIT=3GiB GOMAXPROCS=4`；监听 `127.0.0.1:11300` / `127.0.0.1:17860`，
 独立预览 settings。现网 `10300/7860`、`funasr-openai.service`、`melo-tts-api.service`、
-`wyoming-bridge.service` 与生产 settings 全程未动；预览已停止、`11300/17860` 已释放；**未切生产**。**第十三阶段（B 扩展失败实验已全部回滚）无新代码/新二进制、无新 N150 预览；最新 N150 仍为下方 `4eee82f6…` 第十二阶段预览结果。**
+`wyoming-bridge.service` 与生产 settings 全程未动；预览已停止、`11300/17860` 已释放；**当前为生产试运行（Python 保留回滚）**。**第十三阶段（B 扩展失败实验已全部回滚）无新代码/新二进制、无新 N150 预览；最新 N150 仍为下方 `4eee82f6…` 第十二阶段预览结果。**
 测试为串行、无其它重负载；用 raw-socket Python 按 Wyoming 协议逐事件验证。
 **最新二进制**（`4eee82f6…`）完成完整 Wyoming；**上一版 `f6fe39b4…`** 完成第十一阶段完整 Wyoming
 （见下节历史）；TTS 构建变体 A/B/C/D/E 见下节（干净 `3d98c26` 副本，变体测试时当前默认 `1ef1d24b…`）；
@@ -250,17 +231,17 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
     438.6ms；harness 366–413ms）、短句 `。` **137.0ms**（采样 128.6–137.2）、`a。` **163.7ms**；默认构建
     v00 **3.638–3.735s**、短句 1.098–1.107s、`a。` 1.198–1.249s；maxAbs v00 **3.69921e-6** / 短句
     **7.74162e-8** / `a。` **7.31088e-8**，默认 maxAbs 8.769e-6 / 7.497e-8 / 6.729e-8；与优化前 Go
-    **bit-identical**、与 ORT maxAbs 仍 **3.69921e-6**。**B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；当前 v00 本机 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化、不写汇编，用户选 B；再明显提速只能 A 或 C++/ORT）。**
+    **bit-identical**、与 ORT maxAbs 仍 **3.69921e-6**。**B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；当前 v00 本机 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化；最热 5x16 已用 Go 汇编（仅 SIMD 构建）；再明显提速只能 A 或 C++/ORT）。**
 - **结论：ASR 仍约实时（RTF≈0.43–0.46）但慢于 FunASR/sherpa；TTS v00 约 1.317s /
-  1.022s 音频（RTF≈1.29），仍约 1.3x 实时，不要写已实时；TTS 仍是切生产的主要门槛。
-  ASR 当前建议 no-go 切生产、TTS no-go 维持；用户选 B（安全小优化、不做 INT8/汇编）。生产仍为
-  HTTP 后端，未切生产。**
+  1.022s 音频（RTF≈1.29），旧预览数据（当前生产典型长文本已快于实时）；TTS 仍是切生产的主要门槛。
+  ASR 质量差异/稳定性待验收、TTS 正式质量验收未完成 维持；用户选 B（安全小优化、不做 INT8/汇编）。生产仍为
+  HTTP 后端，当前为生产试运行（Python 保留回滚）。**
 - **未验证**：最新二进制（`4eee82f6…`）并发/默认/混合/语料/变体复测（上一版 `f6fe39b4…` 完成第十一阶段
   预览、`02f2df2c…` 完成第十阶段预览、`1ef1d24b…` 完成第九阶段完整 Wyoming、更早 `511a91c9…` 已完成
   五语种回归/混合/回滚准备、`1b49cb35…` 已测并发，见后节）、最新默认二进制 `f024f404…` N150 实测、
   生产切换/回滚演练、完整单二进制非 WAV 上传、fp32 长音频分段。
 - 清理/生产确认：预览已停止、`11300/17860` 已释放；生产 `10300/7860`、三服务与生产 settings
-  全程未动（未切生产）；预览产物保留供复测。
+  全程未动（当前为生产试运行（Python 保留回滚））；预览产物保留供复测。
 
 #### 与现网 Python / sherpa C++ 对比（同模型，已核实）
 
@@ -282,8 +263,8 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
   波动）。N150 支持 AVX-VNNI，但 Go 1.26 `archsimd` 无可用的 uint8×int8 VNNI 封装；纯 Go 约束下内核
   已接近上限，**不再重构 matmul 内核**；详见 [QA.md](../../../stt/sensevoice/QA.md)。
 - **结论：当前 Python 生产版 TTS/ASR 与 sherpa C++ 均比纯 Go 快；纯 Go 功能已完整，但 TTS 仍约
-  1.3x 实时（未实时）、ASR 慢于 FunASR 且慢于 sherpa C++。TTS no-go（保留现网
-  Python，等 RTF≈1.0 以内再评估）；**五语种回归（更早 `511a91c9…`）后，ASR 当前建议 no-go 切生产**
+  1.3x 实时（当前生产典型长文本已快于实时（但非流式））、ASR 慢于 FunASR 且慢于 sherpa C++。TTS 正式质量验收未完成（保留现网
+  Python，等 RTF≈1.0 以内再评估）；**五语种回归（更早 `511a91c9…`）后，ASR 质量差异/稳定性待验收**
   （en int8 `gold→code`、ja/ko/zh_2s 差异）；若未来强需求去 Python/PyTorch，仅以混合 `http TTS + go ASR`
   非关键小流量灰度并保留 FunASR 回滚；不整体切双 go。文本基线需明确并做生产语料回归。用户选 B
   （安全小优化、不做 INT8/汇编）；B 方案已到上限（安全小优化预期 <1–2%；B 扩展失败已回滚；无新代码/新二进制）。**
@@ -320,10 +301,10 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
   danger/OOM/重启。`a。` 正常生成但输出帧数随机（2662/4606/13312 帧），耗时受音频长度影响，不作主判据。
 - **结论：不改默认**。保持 `conv1dTapNarrowTailsEnabled=false`、`conv1dTap5RowsEnabled=true`、
   `conv1dParallelMinWork=500_000`、`GOAMD64=v1`；A/C/E 仅有噪声级短句优势、v00 反而略慢；B/D
-  无收益或回退。结果记录于 `/root/n150/work/n150-tts-variants-phase9.md`；A/C/E 可作后续 profile
+  无收益或回退。结果记录于 `$LOCAL_WORK/n150-tts-variants-phase9.md`；A/C/E 可作后续 profile
   候选，不应现在改默认/改代码。**最新 `4eee82f6…` 未重复变体测试（上一版 `f6fe39b4…`、`02f2df2c…` 亦未重复）；最新默认 `f024f404…` 未 N150 实测。**本轮未改源码、未改 unit/生产 settings、未 commit。
 - 清理/生产：所有预览已停、`11300/17860` 关闭；N150 `/tmp/tts-variants-phase9/` 已删除；生产 PID
-  98/90/91 未变、三服务 active、`/` 200、`/api/settings` 200、settings SHA 未变；无 OOM；未切生产。
+  98/90/91 未变、三服务 active、`/` 200、`/api/settings` 200、settings SHA 未变；无 OOM；当前为生产试运行（Python 保留回滚）。
 
 #### 上一版二进制（f6fe39b4… / 0c3a097c…）第十一阶段预览历史（非最新 4eee82f6…；已清理）
 
@@ -361,7 +342,7 @@ v00 1.540s、流式 1.622s；ASR 2s 0.932s（RTF 0.466）、13.6s 6.308s（0.464
 `http://127.0.0.1:8001/v1/audio/transcriptions`（`model=sensevoice`，服务默认 auto/use_itn=false）；
 B=纯 Go 预览 `-tts-backend=http -asr-backend=go -asr-model=int8`，端点
 `http://127.0.0.1:17860/api/asr`（auto、itn=false）。**只做逐样本文本相等/差异对比，不是 CER/WER 评测**。
-完整记录见 `/root/n150/work/n150-asr-regression.md`。
+完整记录见 `$LOCAL_WORK/n150-asr-regression.md`。
 
 | 文件 | 时长 | FunASR 文本/耗时 | 纯 Go int8 文本/耗时 | 相同？ |
 |---|---:|---|---|---|
@@ -383,17 +364,17 @@ B=纯 Go 预览 `-tts-backend=http -asr-backend=go -asr-model=int8`，端点
   含 13.6s Go ASR 的进程 VmHWM **2975.1MB**、最低 available **3890.5MB**，无 OOM。
   `go TTS + http ASR`：TTS 短句 0.558s / v00 1.624s、ASR 2s 0.492s（`开放时间`）；VmHWM
   **1152.9MB**、最低 available **5712.2MB**，无 OOM。两个方向均可用。
-- 回滚准备：已只读复制当前生产 unit/settings/旧 binary 到 `/root/n150-backup-phase8/`，
+- 回滚准备：已只读复制当前生产 unit/settings/旧 binary 到 `$N150_BACKUP/phase8/`，
   `SHA256SUMS` 六项 `sha256sum -c` 全 OK；生产 unit SHA `04106789…b92be9`、旧 binary SHA
   `717ba08b…e7c83`、settings SHA `6a4674c3…fcca1684`；完整“备份→daemon-reload→restart→验证”
   命令清单见 `n150-asr-regression.md` §4.2；**未执行任何 systemctl 改生产**。
-- **go/no-go（基于本轮回归收紧）**：TTS no-go；**ASR 当前建议 no-go 切生产**（`en gold→code`
+- **go/no-go（基于本轮回归收紧）**：TTS 正式质量验收未完成；**ASR 质量差异/稳定性待验收**（`en gold→code`
   的 int8 退化、`ja/ko/zh_2s` 差异、稳态比 FunASR 慢 3.7–4.4× 且比 sherpa C++ 慢约 6–6.6×）。
   若业务强需求去 Python/PyTorch，须先定文本基线/int8 或 fp32 策略、扩大语料回归，并仅以
   `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚；不整体切双 go。用户尚未授权切生产。
 - 清理/生产：预览 PID 4519（http TTS+go ASR）、4572（go TTS+http ASR）已 kill；`11300/17860`
   关闭；生产 PID 98/90/91 未变、三服务 active；`/` 200、`/api/settings` 200、settings SHA 未变；
-  无 OOM；未改 unit、未切生产、未 commit；`/tmp/asr-regression` 保留。
+  无 OOM；未改 unit、当前为生产试运行（Python 保留回滚）、未 commit；`/tmp/asr-regression` 保留。
 
 #### 更早二进制（1b49cb35… / 23c6f05e…）并发 / 默认 / 混合验证（历史；非最新 4eee82f6…；已清理）
 
@@ -404,7 +385,7 @@ v00 1.753s、流式 1.855s；ASR 2s 0.979s（RTF 0.490）、13.6s 6.141s（0.452
 峰值 RSS 1.996/2.402/3.122/3.412GB；FAILURES 0（保留为阶段七历史）。同预览端口/settings、
 `GOMEMLIMIT=3GiB GOMAXPROCS=4`、双 go/int8/VAD；0.2s 采样监控 VmHWM 与 `MemAvailable`
 （<1GB 立即停止；实际最低 **3.52GB**，默认 42s 时，未触发）。完整记录见
-`/root/n150/work/n150-concurrency-phase7.md`。
+`$LOCAL_WORK/n150-concurrency-phase7.md`。
 
 | 场景 | 请求/结果 | 峰值 / 最低 available |
 |---|---|---|
@@ -427,8 +408,8 @@ v00 1.753s、流式 1.855s；ASR 2s 0.979s（RTF 0.490）、13.6s 6.141s（0.452
 - 未测试：多路 42s、42s + v00、与其它 Python 重负载并发、生产切换/回滚演练。
 - 清理/生产：每轮 kill 实际预览 PID（4004/4065/4116/4173），`11300/17860` 关闭；生产 PID
   98/90/91 未变，三服务 active；生产 `/` 200（53020B）、`/api/settings` 200；生产 settings
-  SHA256 仍为 `6a4674c3…0fcca1684`；无 OOM；未创建/修改 unit，未切生产。
-- **go/no-go（基于该更早版本；最新结论见 §7/上一版回归）**：不整体切双 go；TTS no-go（保留现网
+  SHA256 仍为 `6a4674c3…0fcca1684`；无 OOM；未创建/修改 unit，当前为生产试运行（Python 保留回滚）。
+- **go/no-go（基于该更早版本；最新结论见 §7/上一版回归）**：不整体切双 go；TTS 正式质量验收未完成（保留现网
   Python）；当时建议 ASR 有条件 go，**第八阶段五语种回归后已收紧为当前 no-go 切生产**（en int8
   `gold→code`、ja/ko/zh_2s 差异、Go 慢于 FunASR 3.7–4.4×/sherpa C++ 6–7×）。若未来强需求去
   Python/PyTorch，先解决文本基线/int8 或 fp32、扩大回归，并仅以 `http TTS + go ASR` 非关键
@@ -444,7 +425,7 @@ ASR 2s 1.068s（RTF 0.534）、13.6s 6.757s（RTF 0.497）、42s 21.103s（RTF 0
 1.992/2.387/3.120/3.409GB；FAILURES 0（保留为阶段六历史）。同预览端口/settings、
 `GOMEMLIMIT=3GiB GOMAXPROCS=4`、双 go/int8/VAD；0.2s 采样监控 VmHWM 与 `MemAvailable`
 （<1GB 立即停止；实际最低 **3.62GB**（默认 42s；SIMD 42s+TTS 为 3.93GB），未触发）。完整记录见
-`/root/n150/work/n150-concurrency-phase6.md`。
+`$LOCAL_WORK/n150-concurrency-phase6.md`。
 
 | 场景 | 请求/结果 | 峰值 / 最低 available |
 |---|---|---:|
@@ -466,10 +447,10 @@ ASR 2s 1.068s（RTF 0.534）、13.6s 6.757s（RTF 0.497）、42s 21.103s（RTF 0
 - 未测试：多路 42s、42s + v00、与其它 Python 重负载并发、生产切换/回滚演练。
 - 清理/生产：每轮 kill 实际预览 PID（3417/3478/3529/3586），`11300/17860` 关闭；生产 PID
   98/90/91 未变，三服务 active；生产 `/` 200（53020B）、`/api/settings` 200；生产 settings
-  SHA256 仍为 `6a4674c3…0fcca1684`；无 OOM；未创建/修改 unit，未切生产。
+  SHA256 仍为 `6a4674c3…0fcca1684`；无 OOM；未创建/修改 unit，当前为生产试运行（Python 保留回滚）。
 - **go/no-go 建议（基于更早二进制；历史；最新结论见 §7 与上一版回归）**：当时 ASR 可有条件
   go（先混合 `http TTS + go ASR`、先做语料回归、保留 FunASR 回滚、加 memory 限制）；**第八阶段
-  回归后已收紧为 ASR 当前 no-go 切生产**；TTS no-go；不建议整体切双 go。详见
+  回归后已收紧为 ASR 质量差异/稳定性待验收 切生产**；TTS 正式质量验收未完成；不建议整体切双 go。详见
   `n150-concurrency-phase6.md` 与 `n150-asr-regression.md`。
 
 #### 更早二进制（8d7ec91d… / 0c5af709…）的就绪/并发/默认/混合验证（非生产，已清理；历史）
@@ -478,7 +459,7 @@ ASR 2s 1.068s（RTF 0.534）、13.6s 6.757s（RTF 0.497）、42s 21.103s（RTF 0
 不是 `2c1af85b…`/`4d9e754c…`，也不是更早 `1b49cb35…`/`23c6f05e…`、`511a91c9…`/`83af9c95…`、`1ef1d24b…`/`fd1c5e71…`、`02f2df2c…`/`98a5e5c4…`、上一版 `f6fe39b4…`/`0c3a097c…` 或最新 `4eee82f6…`/`f024f404…`，仅作历史参考。
 同预览端口/settings、`GOMEMLIMIT=3GiB GOMAXPROCS=4`，双 go/int8/VAD；0.2s 采样监控 VmHWM 与
 `MemAvailable`（<1GB 立即停止，实际最低 4.74GB，未触发）。完整记录见
-`/root/n150/work/n150-concurrency-results.md`。
+`$LOCAL_WORK/n150-concurrency-results.md`。
 
 | 场景 | 请求/结果 | 峰值 / 最低 available |
 |---|---|---|
@@ -501,16 +482,16 @@ ASR 2s 1.068s（RTF 0.534）、13.6s 6.757s（RTF 0.497）、42s 21.103s（RTF 0
 - 未测试：多路 42s、42s + v00、与其它 Python 重负载并发、生产切换/回滚演练。
 - 清理/生产：每轮 kill 实际预览 PID（2943/3006/3060/3142），`11300/17860` 关闭；生产 PID
   98/90/91 未变，三服务 active；生产 `/` 200（53020B）、`/api/settings` 200；生产 settings
-  SHA256 仍为 `6a4674c3…0fcca1684`；无 OOM；未创建/修改 unit，未切生产。
+  SHA256 仍为 `6a4674c3…0fcca1684`；无 OOM；未创建/修改 unit，当前为生产试运行（Python 保留回滚）。
 
 ## 6. 部署与生效步骤（计划）
 
-> 前提：先完成 §7 验收；N150 最新非生产预览已完成（ASR 本轮 0.903/5.823/19.298s、RTF≈0.43–0.46，仍约实时但慢于 FunASR/sherpa；TTS v00 1.317s、RTF≈1.29，仍约 1.3x 实时，不要写已实时；B 方案本机 v00 完整 417.6ms，N150 v00 较上一版 1.432s 约 −8%），TTS 仍是切生产的主要门槛，**暂不切生产**；**ASR 五语种回归后当前建议 no-go 切生产**（`en gold→code`、`ja/ko/zh_2s` 差异、Go 稳态慢 3.7–4.4×）；若未来强需求去 Python/PyTorch，先定文本基线/int8 或 fp32、扩大回归，并仅以混合 `http TTS + go ASR` 小流量灰度、保留 FunASR 回滚；TTS 变体 A/B/C/D/E 当前默认最优，不改默认/不为 N150 特化；TTS no-go、不整体切双 go；**用户选 B（安全小优化、不做 INT8/汇编）**；仅在验收通过并完成生产切换/回滚演练后才切。
+> 前提：先完成 §7 验收；N150 最新非生产预览已完成（ASR 本轮 0.903/5.823/19.298s、RTF≈0.43–0.46，仍约实时但慢于 FunASR/sherpa；TTS v00 1.317s、RTF≈1.29，旧预览数据（当前生产典型长文本已快于实时）；B 方案本机 v00 完整 417.6ms，N150 v00 较上一版 1.432s 约 −8%），TTS 仍是切生产的主要门槛，**暂不切生产**；**ASR 五语种回归后当前建议 no-go 切生产**（`en gold→code`、`ja/ko/zh_2s` 差异、Go 稳态慢 3.7–4.4×）；若未来强需求去 Python/PyTorch，先定文本基线/int8 或 fp32、扩大回归，并仅以混合 `http TTS + go ASR` 小流量灰度、保留 FunASR 回滚；TTS 变体 A/B/C/D/E 当前默认最优，不改默认/不为 N150 特化；TTS 正式质量验收未完成、不整体切双 go；**用户选 B（安全小优化、不做 INT8/汇编）**；仅在验收通过并完成生产切换/回滚演练后才切。
 
 ### Step 0：备份/记录（只读，不改服务）
 
 ```bash
-ssh root@192.168.0.111 '
+ssh $N150_USER@$N150_HOST '
   mkdir -p /root/wyoming-bridge-backup &&
   systemctl cat wyoming-bridge.service > /root/wyoming-bridge-backup/wyoming-bridge.service &&
   cp -a /var/lib/wyoming-bridge/settings.json /root/wyoming-bridge-backup/settings.json &&
@@ -525,12 +506,12 @@ ssh root@192.168.0.111 '
 
 ```bash
 # 开发机
-cd /root/n150/onnx-purego-interpreter
+cd $LOCAL_REPO
 go build -trimpath -o /tmp/wyoming-bridge-default ./cmd/wyoming-bridge
-ssh root@192.168.0.111 'install -d -m 0755 /tmp/wb-deploy'
-scp /tmp/wyoming-bridge-default root@192.168.0.111:/tmp/wyoming-bridge-new
-scp cmd/wyoming-bridge/deploy/* root@192.168.0.111:/tmp/wb-deploy/
-ssh root@192.168.0.111 '
+ssh $N150_USER@$N150_HOST 'install -d -m 0755 /tmp/wb-deploy'
+scp /tmp/wyoming-bridge-default $N150_USER@$N150_HOST:/tmp/wyoming-bridge-new
+scp cmd/wyoming-bridge/deploy/* $N150_USER@$N150_HOST:/tmp/wb-deploy/
+ssh $N150_USER@$N150_HOST '
   install -d -m 0755 /opt/light-tts/wyoming-bridge-purego/deploy
   install -m 0755 /tmp/wyoming-bridge-new /opt/light-tts/wyoming-bridge-purego/wyoming-bridge
   install -m 0644 /tmp/wb-deploy/* /opt/light-tts/wyoming-bridge-purego/deploy/
@@ -542,7 +523,7 @@ ssh root@192.168.0.111 '
 ### Step 2：N150 只读/前台验证（不切服务）
 
 ```bash
-ssh root@192.168.0.111 '
+ssh $N150_USER@$N150_HOST '
   GOMEMLIMIT=3GiB /opt/light-tts/wyoming-bridge-purego/wyoming-bridge \
     -tts-backend=go -asr-backend=go -asr-model=int8 \
     -melotts-dir=/opt/light-tts/models/vits-melo-tts-zh_en \
@@ -559,13 +540,13 @@ ssh root@192.168.0.111 '
 ### Step 3：备用端口 systemd 预览（生产不变）
 
 ```bash
-scp cmd/wyoming-bridge/deploy/wyoming-bridge-go-preview.service root@192.168.0.111:/etc/systemd/system/
-ssh root@192.168.0.111 '
+scp cmd/wyoming-bridge/deploy/wyoming-bridge-go-preview.service $N150_USER@$N150_HOST:/etc/systemd/system/
+ssh $N150_USER@$N150_HOST '
   systemctl daemon-reload
   systemctl enable --now wyoming-bridge-go-preview.service
   systemctl status wyoming-bridge-go-preview.service --no-pager
 '
-# 通过 SSH 隧道使用 UI：ssh -L 17860:127.0.0.1:17860 root@192.168.0.111
+# 通过 SSH 隧道使用 UI：ssh -L 17860:127.0.0.1:17860 $N150_USER@$N150_HOST
 ```
 - 预览只监听 loopback `11300/17860`，使用单独的 `settings-go-preview.json`，不触碰生产
   `10300/7860` 与生产 settings；Wyoming 客户端可临时指向 `127.0.0.1:11300`。
@@ -574,7 +555,7 @@ ssh root@192.168.0.111 '
 ### Step 4：生产切换（仅在 N150 验收通过后）
 
 ```bash
-ssh root@192.168.0.111 '
+ssh $N150_USER@$N150_HOST '
   cd /root/wyoming-bridge-backup
   cp -a /etc/systemd/system/wyoming-bridge.service ./wyoming-bridge.service.before-go
   install -m 0644 /opt/light-tts/wyoming-bridge-purego/deploy/wyoming-bridge-go.service \
@@ -593,7 +574,7 @@ ssh root@192.168.0.111 '
 ### Step 5：回滚（任一异常立即执行）
 
 ```bash
-ssh root@192.168.0.111 '
+ssh $N150_USER@$N150_HOST '
   systemctl stop wyoming-bridge.service
   install -m 0644 /root/wyoming-bridge-backup/wyoming-bridge.service.before-go \
     /etc/systemd/system/wyoming-bridge.service
@@ -621,7 +602,7 @@ ssh root@192.168.0.111 '
      **更早 `02f2df2c…`**：阶段十 42s 21.083s/3.404GB；TTS v00 1.998/2.380/3.118GB。**更早 `511a91c9…`**：
      五语种回归/混合实测（含 13.6s Go ASR）`http TTS + go ASR` 峰值 **2.9751GB**/最低 avail **3.8905GB**；
      `go TTS + http ASR` 峰值 **1.1529GB**/最低 avail **5.7122GB**；无 OOM；回滚备份
-     `/root/n150-backup-phase8/` 六项 sha OK（units/settings/旧 binary `717ba08b…e7c83`）。**更早
+     `$N150_BACKUP/phase8/` 六项 sha OK（units/settings/旧 binary `717ba08b…e7c83`）。**更早
      `1b49cb35…` / `23c6f05e…`** 并发实测：2 TTS + 2 ASR 峰值 2.3979GB/avail 4.4580GB；42s ASR + 短 TTS
      峰值 3.0316GB/avail 3.8212GB；默认构建 42s 峰值 3.3951GB/avail 3.5221GB；均无 OOM/重启。**最新
      二进制（`4eee82f6…`）未重复语料/混合/并发/变体；最新默认 `f024f404…` 未 N150 实测**。更早
@@ -648,7 +629,7 @@ ssh root@192.168.0.111 '
    438.6ms；harness 366–413ms）、短句 `。` **137.0ms**（采样 128.6–137.2）、`a。` **163.7ms**；默认构建
    v00 **3.638–3.735s**、短句 1.098–1.107s、`a。` 1.198–1.249s；maxAbs v00 **3.69921e-6** / 短句
    **7.74162e-8** / `a。` **7.31088e-8**，默认 maxAbs 8.769e-6 / 7.497e-8 / 6.729e-8；与优化前 Go
-   **bit-identical**、与 ORT maxAbs 仍 **3.69921e-6**。**B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；当前 v00 本机 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化、不写汇编，用户选 B；再明显提速只能 A 或 C++/ORT）。** 旧 profile 仍标记为 TTS 第八阶段（未重跑）。
+   **bit-identical**、与 ORT maxAbs 仍 **3.69921e-6**。**B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；当前 v00 本机 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化；最热 5x16 已用 Go 汇编（仅 SIMD 构建）；再明显提速只能 A 或 C++/ORT）。** 旧 profile 仍标记为 TTS 第八阶段（未重跑）。
    **第十三阶段（B 扩展实测，未保留、已全部回滚；无新代码/新二进制；HEAD `a57ed14`；无新 N150 预览）**：
    可复用 worker 池（临时实现）未达保留阈值：当前 v00 profile wall 428.96ms、CPU 1.02s、平均约 **2.38 核**
    （宿主有其他负载；安静时 2.57–2.7，N150 2.74）；ABBA v00 baseline 405.49/405.74/380.75/380.77/386.58/383.20
@@ -658,11 +639,11 @@ ssh root@192.168.0.111 '
    **B 扩展上限**：当前 v00 本机 **385–405ms**（完整日志 403.16ms）、短句 **138.81ms**、`a。` **156.41ms**、
    默认 v00 **3.842s**；maxAbs 不变；约束下继续安全小优化预期 **<1–2%**；**B 方案已到上限**；已排除 worker 池、
    K=11/7 全展开、非 same-shape binary（2.6ms/0.6%）、bias 广播、Pad 并行、5x16/4 行/窄尾/阈值/GOAMD64、K=5、
-   PGO、SDP 裁剪；**不做 INT8/量化、不写汇编（用户选 B）**；再明显提速只能 A（INT8+VNNI/汇编，质量风险）或
-   C++/ORT；维持 TTS no-go、ASR 当前 no-go 切生产；生产仍 Python、未切。
+   PGO、SDP 裁剪；**不做 INT8/量化；5x16 热块已加入 Go 汇编（仅 SIMD 构建，默认纯 Go 回退）**；再明显提速只能 A（INT8+VNNI/汇编，质量风险）或
+   C++/ORT；维持 TTS 正式质量验收未完成、ASR 质量差异/稳定性待验收 切生产；当前生产为纯 Go 试运行（Python 保留回滚）。
    **N150 最新预览（最新 SIMD `4eee82f6…`）**：`"。"` **0.424s**、v00 **1.317s**（1.022s 音频，
-   **RTF≈1.29，仍约 1.3x 实时，不要写已实时**；上一版 1.432s，约 −8%）、流式输入 **1.446s**；**本机 B 方案
-   收益与 N150 不同步，不要写 N150 因 B 方案显著变快**。**TTS 仍是切生产的主要门槛；TTS no-go
+   **RTF≈1.29，旧预览数据（当前生产典型长文本已快于实时）**；上一版 1.432s，约 −8%）、流式输入 **1.446s**；**本机 B 方案
+   收益与 N150 不同步，不要写 N150 因 B 方案显著变快**。**TTS 仍是切生产的主要门槛；TTS 正式质量验收未完成
    （保留现网 Python，等 RTF≈1.0 以内再评估）**。**与现网 Python 同模型对比**：N150 Python `melo-tts-api`
    （sherpa-onnx C++/ORT，`MELO_THREADS=4`）加载同一 `model.onnx`（sha256 `bf30582e…ad86d`），
    TTS `"。"` **0.179s**、v00 **0.696s（RTF≈0.68，实时）**；Go 最新 0.424/1.317s 仍慢于 Python，
@@ -679,7 +660,7 @@ ssh root@192.168.0.111 '
    相对当前默认 A/C/E v00 慢 0.5–1.6%、短句差 −0.6%~+0.8%（噪声级）；B 明确慢 6.3%、D 无稳定收益；
    **不改默认/不为 N150 特化**；热态当前默认 `。` 0.4880/0.4668s、v00 1.5269/1.4924s（同轮 lead
    0.461/1.444），干净 base 0.4991/0.4684s、1.5316/1.4977s；记录见
-   `/root/n150/work/n150-tts-variants-phase9.md`（未入库）；**最新 `4eee82f6…` 未重复变体测试**。
+   `$LOCAL_WORK/n150-tts-variants-phase9.md`（未入库）；**最新 `4eee82f6…` 未重复变体测试**。
    **剩余**：仅非 same-shape `binaryOp.func4`（实测 <1% 未改）、共享 bias 广播已做（`289a271`；剩余 A 广播受
    寄存器限制，6x16 更慢已停）；**INT8/汇编未选（用户选 B）**；报告归档
    [TTS_GRAPH_ANALYSIS](../../../docs/TTS_GRAPH_ANALYSIS.zh-CN.md)（60.94 GFLOPs、decoder 94.1%、
@@ -712,9 +693,9 @@ ssh root@192.168.0.111 '
    样本 fp32/int8 一致（en 已知 `gold`→`code`）；原始 `Recognizer` 对 2s 数字静音输出 `그`（三路一致），
    `LongTranscriber` 静音返回空文本；42s 分段本地 5 段/198 rune、VmHWM 2,975.8MB、5.490s（宿主有 TTS
    干扰，仅参照）；N150 2s/13.6s/42s 文本全匹配。详见 [QA.md](../../../stt/sensevoice/QA.md)。**基于
-   五语种回归，tts-analysis 更新：ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以
+   五语种回归，tts-analysis 更新：ASR 质量差异/稳定性待验收**（仅强需求去 Python/PyTorch 依赖时以
    `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚，并先扩大语料回归/定文本基线）；**不整体切
-   双 go；TTS no-go**；当前尚未切生产。
+   双 go；TTS 正式质量验收未完成**；当前尚当前为生产试运行（Python 保留回滚）。
 5. **格式**：go ASR 仅 16k mono 16-bit；UI 非 WAV/非 16k 仍依赖 ffmpeg（N150 需保留 ffmpeg）；
    Wyoming 上游若发 44.1k/立体声会报错。
 6. **两后端同时加载/并发**：短句本机约 1.9–2.3GB；N150 最新预览整进程峰值：TTS v00 后约 1.971GB、
@@ -733,12 +714,12 @@ ssh root@192.168.0.111 '
    2TTS+2ASR 并发、42s+短 TTS 并发、两个混合后端；**最新二进制未重复语料/混合/并发，最新默认
    `f024f404…` 未 N150 实测**。切生产前仍需：生产切换/回滚演练、最新二进制并发/默认/混合/语料复测、
    多路 42s/更高并发、完整单二进制非 WAV 上传、TTS 性能达标评估、ASR 生产语料回归；记录 N150 实测
-   RTF/耗时后再决定。**当前建议：不整体切双 go；TTS no-go（保留现网 Python，等 RTF≈1.0 以内再评估）；
-   ASR 当前建议 no-go 切生产**——`en gold→code`、`ja/ko/zh_2s` 差异、Go 稳态慢 FunASR 3.7–4.4×；仅若
+   RTF/耗时后再决定。**当前建议：不整体切双 go；TTS 正式质量验收未完成（保留现网 Python，等 RTF≈1.0 以内再评估）；
+   ASR 质量差异/稳定性待验收**——`en gold→code`、`ja/ko/zh_2s` 差异、Go 稳态慢 FunASR 3.7–4.4×；仅若
    业务强需求去 Python/PyTorch 依赖，以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚，并先
    扩大语料回归/定文本基线。**用户选 B（安全小优化、不做 INT8/汇编）**；**B 方案已到上限（安全小优化预期 <1–2%；B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览）。**
    **回滚触发条件**：OOM/重启循环、ASR 文本回归失败、TTS 超时/体验下降、available 持续 <1GB、
-   settings 被修改。当前未切生产、未做生产切换/回滚演练。回滚备份 `/root/n150-backup-phase8/` 六项
+   settings 被修改。当前当前为生产试运行（Python 保留回滚）、未做生产切换/回滚演练。回滚备份 `$N150_BACKUP/phase8/` 六项
    sha OK（units/settings/旧 binary `717ba08b…e7c83`）；回滚命令在 `n150-asr-regression.md` §4.2
    （未入库；未执行任何 systemctl 改动）。
 
@@ -757,18 +738,18 @@ ssh root@192.168.0.111 '
 - [x] 验证期间生产 10300/7860 与 Python 服务仍正常；未改生产 settings
 - [x] 明确 go ASR 长音频边界：默认 VAD ≤10s、int8；最新预览 2s/13.6s/42s 分段均已验证（42s 串行 19.298s/峰值 3.366GB；更早 `1b49cb35…` 并发 42s+TTS 17.360s/3.0316GB；更早 `23c6f05e…` 默认 42s 32.836s/3.3951GB）；`-vad=false` 不得用于长音频
 - [x] （更早二进制 `511a91c9…`，非最新）ASR 五语种回归：7 个 WAV 3/7 相同、4/7 不同（`en gold→code`、`ja/ko/zh_2s` 差异；Go 稳态慢 FunASR 3.7–4.4×；非 CER/WER、仅 7 条）；混合 `http TTS + go ASR` TTS 短 0.175s / v00 0.797s、ASR 2s 1.026s、VmHWM 2.9751GB/avail 3.8905GB；`go TTS + http ASR` TTS 0.558s/1.624s、ASR 0.492s、HWM 1.1529GB/avail 5.7122GB；两方向可用无 OOM
-- [x] 回滚准备：`/root/n150-backup-phase8/` 六项 sha OK（units/settings/旧 binary `717ba08b…e7c83`）；回滚命令在 `n150-asr-regression.md` §4.2（未入库；未执行任何 systemctl 改动）
+- [x] 回滚准备：`$N150_BACKUP/phase8/` 六项 sha OK（units/settings/旧 binary `717ba08b…e7c83`）；回滚命令在 `n150-asr-regression.md` §4.2（未入库；未执行任何 systemctl 改动）
 - [x] （更早二进制 `1b49cb35…`/`23c6f05e…`，非最新）并发安全：2 TTS+2 ASR 同时（墙钟 4.286s，峰值 2.3979GB，最低 avail 4.4580GB）、42s ASR+短 TTS 同时（墙钟 17.363s，峰值 3.0316GB，最低 avail 3.8212GB）；默认 42s 峰值 3.3951GB；均无 OOM/重启
 - [x] （更早二进制）混合后端：go TTS+http ASR（0.592s/0.853s，`开放时间`）、http TTS+go ASR（0.284s/1.918s，`开饭时间`）均可用（峰值 0.71–1.09GB）；文本差异归因已核实（FunASR PyTorch vs sherpa ONNX 管线差异，不是 Go 前端/int8 bug；Go 与 sherpa 一致；[QA.md](../../../stt/sensevoice/QA.md)）；ASR 切换前仍需语料回归
 - [x] QA/参照已核实：N150 sherpa-onnx 2.0.4 同一 `model.int8.onnx` 2s → `开饭时间`、13.6s 标准 66 rune，与 Go 一致；Go fp32 2s 也 `开饭时间`；sherpa C++ N150 4 线程 2s 0.144–0.154s、13.6s 0.889–0.970s，Go 最新 0.903s/5.823s（此前 0.934–0.979s/6.104–6.308s），仍明显慢于 sherpa（此前约 6–6.6×）；纯 Go 约束下不再重构 matmul 内核
-- [x] 最新预览 SIMD v00 1.317s（RTF≈1.29，仍约 1.3x 实时，未实时；较上一版 1.432s 约 −8%，不要写 N150 因 B 方案显著变快）、短句 0.424s、流式 1.446s；ASR 2s 0.903s / 13.6s 5.823s / 42s 19.298s（RTF≈0.43–0.46）；与现网 Python 同模型对比：Python TTS v00 0.696s（RTF≈0.68）更快、Python ASR 42s 4.729s（RTF≈0.11）更快、sherpa C++ 更快；五语种回归后结论：**TTS no-go，ASR 当前 no-go 切生产（仅强需求去依赖时非关键小流量灰度、保留 FunASR 回滚），不整体切双 go；未切生产**
-- [x] B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；当前 v00 本机 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化、不写汇编，用户选 B；再明显提速只能 A 或 C++/ORT）
-- [x] B 方案低风险优化（第十二阶段，已落地）：同类型 Cast/单输入 Concat 清理（`internal/optimize/noop_cast.go`；pipeline `eliminate_noop_cast`；`noop_cast_test.go`；TTS 静态扫描约 303+1，实际删除数未单独统计）+ Pad 并行（`internal/ops/slice_pad_tile.go`；`padParallelMin=2048`；`pad_parallel_test.go`；154 Pads v00 18.22→9.68ms；ABBA 411.6→400.3ms，约 −2.7%，短句持平；定向 `-race` 通过）；本机 v00 完整 417.6ms / `tts-e2e` 424.5ms / harness 366–413ms、短句 137.0ms、`a。` 163.7ms；默认构建 v00 3.638–3.735s；maxAbs v00 3.69921e-6 / 短句 7.74162e-8 / `a。` 7.31088e-8（默认 8.769e-6 / 7.497e-8 / 6.729e-8）；bit-identical、ORT maxAbs 仍 3.69921e-6；非 same-shape binary 未改（<1%）；共享 bias 广播 `289a271`；**B 方案已到上限（第十三阶段 B 扩展失败已回滚；安全小优化预期 <1–2%；不做 INT8/量化/汇编，用户选 B；再明显提速只能 A 或 C++/ORT）**；图分析 [TTS_GRAPH_ANALYSIS](../../../docs/TTS_GRAPH_ANALYSIS.zh-CN.md)
+- [x] 最新预览 SIMD v00 1.317s（RTF≈1.29，旧预览数据（当前生产典型长文本已快于实时），当前生产典型长文本已快于实时（但非流式）；较上一版 1.432s 约 −8%，不要写 N150 因 B 方案显著变快）、短句 0.424s、流式 1.446s；ASR 2s 0.903s / 13.6s 5.823s / 42s 19.298s（RTF≈0.43–0.46）；与现网 Python 同模型对比：Python TTS v00 0.696s（RTF≈0.68）更快、Python ASR 42s 4.729s（RTF≈0.11）更快、sherpa C++ 更快；五语种回归后结论：**TTS 正式质量验收未完成，ASR 质量差异/稳定性待验收 切生产（仅强需求去依赖时非关键小流量灰度、保留 FunASR 回滚），不整体切双 go；当前为生产试运行（Python 保留回滚）**
+- [x] B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；当前 v00 本机 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化；最热 5x16 已用 Go 汇编（仅 SIMD 构建）；再明显提速只能 A 或 C++/ORT）
+- [x] B 方案低风险优化（第十二阶段，已落地）：同类型 Cast/单输入 Concat 清理（`internal/optimize/noop_cast.go`；pipeline `eliminate_noop_cast`；`noop_cast_test.go`；TTS 静态扫描约 303+1，实际删除数未单独统计）+ Pad 并行（`internal/ops/slice_pad_tile.go`；`padParallelMin=2048`；`pad_parallel_test.go`；154 Pads v00 18.22→9.68ms；ABBA 411.6→400.3ms，约 −2.7%，短句持平；定向 `-race` 通过）；本机 v00 完整 417.6ms / `tts-e2e` 424.5ms / harness 366–413ms、短句 137.0ms、`a。` 163.7ms；默认构建 v00 3.638–3.735s；maxAbs v00 3.69921e-6 / 短句 7.74162e-8 / `a。` 7.31088e-8（默认 8.769e-6 / 7.497e-8 / 6.729e-8）；bit-identical、ORT maxAbs 仍 3.69921e-6；非 same-shape binary 未改（<1%）；共享 bias 广播 `289a271`；**B 方案已到上限（第十三阶段 B 扩展失败已回滚；安全小优化预期 <1–2%；不做 INT8/量化；最热 5x16 已用 Go 汇编（仅 SIMD 构建）；再明显提速只能 A 或 C++/ORT）**；图分析 [TTS_GRAPH_ANALYSIS](../../../docs/TTS_GRAPH_ANALYSIS.zh-CN.md)
 - [x] TTS 第九阶段（部分落地：K=5 展开 + bias 广播 low/high 合并）：本机 455/487/450ms（host 波动，无明确可复现提升）、N150 v00 1.411s（上一版，非最新）；**Pad 并行已落地（第十二阶段，见上）**；GOAMD64=v3/窄尾/4 行/并行阈值无净收益
 - [x] TTS 构建变体（干净 `3d98c26` 副本；变体测试时当前默认 `1ef1d24b…`）：A 窄尾/B 4 行/C 并行阈值 200k/D GOAMD64=v3/E=A+C；全部 200、`。`/v00 帧数正确；A/C/E v00 +0.2~+1.3%、B +6.3%、D +2.2%；当前默认 v00 仍最好/并列最好，**不改默认/不为 N150 特化**；TTS-only VmHWM 1.69–2.11GB、avail 4669–5074MB，无 OOM；**最新 `4eee82f6…` 未重复变体测试**
-- [x] 第十三阶段 B 扩展失败实验（worker 池、K=11/7 全展开）均未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；HEAD `a57ed14`、写文档前工作树干净；最新 N150 仍 `4eee82f6…`（TTS v00 1.317s/RTF≈1.29、短句 0.424s、流式 1.446s；ASR 0.903/5.823/19.298s）；当前 v00 本机 385–405ms（完整 403.16ms）、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；**B 方案已到上限（约束下安全小优化预期 <1–2%；不做 INT8/量化、不写汇编，用户选 B；再明显提速只能 A 或 C++/ORT）**；TTS no-go、ASR 当前 no-go 切生产；生产仍 Python、未切
-- [ ] 已做一次生产切换与回滚演练（最新预览、TTS 变体、B 方案、图优化、ASR 回归、混合、备份/清单已完成；仍未切生产、未执行生产切换/回滚）
-- [ ] 未切生产：go unit 尚未安装为 `wyoming-bridge.service`；当前生产仍为 HTTP 后端
+- [x] 第十三阶段 B 扩展失败实验（worker 池、K=11/7 全展开）均未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；HEAD `a57ed14`、写文档前工作树干净；最新 N150 仍 `4eee82f6…`（TTS v00 1.317s/RTF≈1.29、短句 0.424s、流式 1.446s；ASR 0.903/5.823/19.298s）；当前 v00 本机 385–405ms（完整 403.16ms）、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；**B 方案已到上限（约束下安全小优化预期 <1–2%；不做 INT8/量化；最热 5x16 已用 Go 汇编（仅 SIMD 构建）；再明显提速只能 A 或 C++/ORT）**；TTS 正式质量验收未完成、ASR 质量差异/稳定性待验收 切生产；当前生产为纯 Go 试运行（Python 保留回滚）
+- [ ] 已做一次生产切换与回滚演练（最新预览、TTS 变体、B 方案、图优化、ASR 回归、混合、备份/清单已完成；仍当前为生产试运行（Python 保留回滚）、未执行生产切换/回滚）
+- [ ] 当前为生产试运行（Python 保留回滚）：go unit 尚未安装为 `wyoming-bridge.service`；当前生产仍为 HTTP 后端
 
 ## 9. 文件
 

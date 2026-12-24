@@ -34,25 +34,25 @@
 
 本机模型目录（已有）：
 
-- MeloTTS：`/root/n150/work/tts-model`（与 N150 `/opt/light-tts/models/vits-melo-tts-zh_en` 同内容）
-- SenseVoice：`/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`
+- MeloTTS：`$LOCAL_WORK/tts-model`（与 N150 `/opt/light-tts/models/vits-melo-tts-zh_en` 同内容）
+- SenseVoice：`$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
+cd $LOCAL_REPO
 
 # 懒加载：启动时不占模型内存；首次请求才加载；默认同时启用 TTS 与 ASR
 go run ./cmd/voice-api \
   -listen 127.0.0.1:7890 \
-  -melotts-dir /root/n150/work/tts-model \
-  -sensevoice-dir /root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  -melotts-dir $LOCAL_WORK/tts-model \
+  -sensevoice-dir $LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   -asr-model int8
 
 # 只跑 ASR / 只跑 TTS：用开关独立禁用另一个后端（否则其目录必须存在）
 go run ./cmd/voice-api -listen 127.0.0.1:7890 \
-  -sensevoice-dir /root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  -sensevoice-dir $LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   -asr-model int8 -enable-tts=false
 go run ./cmd/voice-api -listen 127.0.0.1:7890 \
-  -melotts-dir /root/n150/work/tts-model -enable-asr=false
+  -melotts-dir $LOCAL_WORK/tts-model -enable-asr=false
 
 # 生产/验收可用 -preload 在启动时加载已启用模型（配置/模型错误立即失败）
 # 也可只设置环境变量 MELOTTS_MODEL_DIR / SENSEVOICE_MODEL_DIR 作为目录默认值
@@ -246,17 +246,17 @@ wyoming-bridge \
 ```bash
 # 仅 ASR 2 s（低内存：int8 ~1.1 GB 峰值）：
 VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=asr GOMEMLIMIT=2GiB \
-  SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  SENSEVOICE_MODEL_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   go test ./cmd/voice-api -run TestSmokeRealBackends -v -count=1 -timeout 10m
 
 # 长音频 42 s（仅 asr-long；分段；int8 本机峰值 ~2.96 GB、约 40.6 s；独立进程、GOMEMLIMIT=3GiB）：
 VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=asr-long GOMEMLIMIT=3GiB \
-  SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  SENSEVOICE_MODEL_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   go test ./cmd/voice-api -run TestSmokeRealBackends -v -count=1 -timeout 4m
 
 # TTS 极短 "。"（wav 与 stream 各一次；本机约 2 s/句；不要跑 v00/42 s）：
 VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=tts,stream GOMEMLIMIT=3GiB \
-  MELOTTS_MODEL_DIR=/root/n150/work/tts-model \
+  MELOTTS_MODEL_DIR=$LOCAL_WORK/tts-model \
   go test ./cmd/voice-api -run TestSmokeRealBackends -v -count=1 -timeout 10m
 ```
 
@@ -282,10 +282,10 @@ TTS 每次合成受随机噪声影响，音频时长以实际输出为准。
 ## 单元测试（不加载模型，默认快速）
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
-PATH=/root/n150/.venv-onnx/bin:$PATH go test ./cmd/voice-api/... -count=1 -v
-PATH=/root/n150/.venv-onnx/bin:$PATH go vet ./cmd/voice-api/...
-PATH=/root/n150/.venv-onnx/bin:$PATH go build ./...
+cd $LOCAL_REPO
+PATH=$LOCAL_WORK/.venv-onnx/bin:$PATH go test ./cmd/voice-api/... -count=1 -v
+PATH=$LOCAL_WORK/.venv-onnx/bin:$PATH go vet ./cmd/voice-api/...
+PATH=$LOCAL_WORK/.venv-onnx/bin:$PATH go build ./...
 ```
 
 覆盖：

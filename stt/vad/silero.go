@@ -62,6 +62,42 @@ func newSileroVAD(path string) (*sileroVAD, error) {
 	return &sileroVAD{sess: sess}, nil
 }
 
+// step 用持久 state/context 计算一个 512 样本帧的语音概率，并就地更新状态。
+// 供流式 VAD 使用；frame 必须恰好 512 个样本，context/state 长度分别为 64/256。
+func (m *sileroVAD) step(frame []float32, state, context []float32) (float32, error) {
+	if m == nil || m.sess == nil {
+		return 0, fmt.Errorf("vad: nil Silero session")
+	}
+	if len(frame) != FrameSamples || len(context) != overlapSamples || len(state) != sileroStateSize {
+		return 0, fmt.Errorf("vad: invalid stream step sizes frame=%d context=%d state=%d", len(frame), len(context), len(state))
+	}
+	input := make([]float32, sileroInputSamples)
+	copy(input[:overlapSamples], context)
+	copy(input[overlapSamples:], frame)
+	copy(context, input[sileroInputSamples-overlapSamples:])
+	x := tensor.NewDense[float32](tensor.Shape{1, sileroInputSamples}, input)
+	st := tensor.NewDense[float32](tensor.Shape{2, 1, 128}, state)
+	sr := tensor.NewDenseScalar[int64](SampleRate)
+	outs, err := m.sess.RunWithNames(onnx.Inputs("input", x, "state", st, "sr", sr))
+	if err != nil {
+		return 0, fmt.Errorf("vad: Silero stream inference failed: %w", err)
+	}
+	out, ok := outs["output"].(*tensor.Dense[float32])
+	if !ok || out.Len() < 1 {
+		return 0, fmt.Errorf("vad: Silero stream output invalid type=%T", outs["output"])
+	}
+	p := out.Data()[0]
+	if math.IsNaN(float64(p)) || math.IsInf(float64(p), 0) {
+		return 0, fmt.Errorf("vad: Silero stream produced non-finite probability")
+	}
+	stateN, ok := outs["stateN"].(*tensor.Dense[float32])
+	if !ok || len(stateN.Data()) != sileroStateSize {
+		return 0, fmt.Errorf("vad: Silero stream stateN invalid")
+	}
+	copy(state, stateN.Data())
+	return p, nil
+}
+
 // probs 计算每 32 ms 帧的语音概率。len(probs) = ceil(len(wave)/512)。
 // wave 为 16 kHz 单声道 float32（约 [-1,1]）；最后一帧不足 512 的部分补零。
 // 每次调用都从全零 state 与全零 context 开始（即独立流）；模型调用串行由调用方保证。

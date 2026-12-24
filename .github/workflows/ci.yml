@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/opset18]
   pull_request:
-    branches: [main]
+    branches: [main, feat/opset18]
 
 jobs:
   test:
@@ -32,6 +32,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Diff check
+        run: git diff --check
+
       - name: Generate test data
         run: |
           pip install -r requirements.txt
@@ -39,6 +42,9 @@ jobs:
 
       - name: Test
         run: go test -v -timeout 0 ./...
+
+      - name: Race tests (core runtime)
+        run: go test -race -count=1 -timeout 10m ./tensor ./onnx
 
   # SIMD 构建（GOEXPERIMENT=simd）: 仅 amd64 的 archsimd 路径；默认构建与
   # 非 amd64 平台仍走纯 Go fallback（上面的 test / cross-compile job 覆盖）。
@@ -105,6 +111,14 @@ jobs:
           CGO_ENABLED: '0'
         run: go build ./...
 
+      - name: Cross-compile arm64 tests
+        if: matrix.goos == 'linux' && matrix.goarch == 'arm64'
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: '0'
+        run: go test -c -o /tmp/ops-arm64.test ./internal/ops
+
   # 带 GOEXPERIMENT=simd 的 cross-compile：amd64 目标验证 archsimd 文件可编译；
   # linux/arm64 与 linux/386 验证实验开启时仍走纯 Go fallback。
   cross-compile-simd:
@@ -137,3 +151,16 @@ jobs:
           GOEXPERIMENT: simd
           CGO_ENABLED: '0'
         run: go build ./...
+
+  benchmark-gate:
+    name: Benchmark gate (conv1d 5x16 asm vs go)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+
+      - name: Relative benchmark gate (AVX2/FMA only)
+        run: bash scripts/bench-gate.sh

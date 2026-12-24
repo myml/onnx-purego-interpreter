@@ -1,8 +1,8 @@
 # MeloTTS 模型图与量化/算法级优化可行性分析（只读分析）
 
 - 日期：2026-12-24 20:23–20:35（Asia/Shanghai）
-- 模型：`/root/n150/work/tts-model/model.onnx`（170,429,550 B，sha256 `bf30582e…`；与 N150/Python 同文件）
-- 方法：`/root/n150/.venv-onnx/bin/python` + `onnx` 只读加载/静态 shape inference/静态扫描 + 现有 Go TTS CPU profile；**未运行模型推理、未跑图优化器、未操作 N150、未改仓库源码/文档**；临时脚本在 `/tmp`。
+- 模型：`$LOCAL_WORK/tts-model/model.onnx`（170,429,550 B，sha256 `bf30582e…`；与 N150/Python 同文件）
+- 方法：`$LOCAL_WORK/.venv-onnx/bin/python` + `onnx` 只读加载/静态 shape inference/静态扫描 + 现有 Go TTS CPU profile；**未运行模型推理、未跑图优化器、未操作 N150、未改仓库源码/文档**；临时脚本在 `/tmp`。
 - 代表性形状：`v00`（`L=19, T=88`，输出 45,056 样本 = 512×T，1.0217 s @44.1 kHz）。FLOPs 为按权重/长度静态推算的 `2×MAC`；`T` 为解码帧数，`T = sum(dur_ceil)`。不保证实时，所有加速比均为估算/条件性结论。
 
 ## 0. 结论摘要
@@ -201,6 +201,6 @@ MatMul：79 个（18 个 attention 层×4 + 5 个 spk_emb_linear + 2 个 root pr
 
 ## 6. 产出与复现
 
-- 本报告：`/root/n150/work/tts-graph-analysis.md`（本轮唯一写入的 work 文件；**未改仓库源码/文档，未 commit，未操作 N150，未运行大模型/未跑优化器**）。
+- 本报告：`$LOCAL_WORK/tts-graph-analysis.md`（本轮唯一写入的 work 文件；**未改仓库源码/文档，未 commit，未操作 N150，未运行大模型/未跑优化器**）。
 - 临时只读分析脚本：`/tmp/tts_graph1.py`（权重/常量/Conv 属性，输出 `/tmp/tts_graph1.out`）、`/tmp/tts_flops.py`（形状/FLOPs，输出 `/tmp/tts_flops.out`）、`/tmp/tts_scan.py`（空操作/常量折叠扫描，输出 `/tmp/tts_scan.out`）、`/tmp/tts_shape_probe.py`（ONNX shape inference 探查）、`/tmp/tts_mm_probe.py`（MatMul 结构）、`/tmp/vnni_test/vnni.s`（仅 Go 汇编器指令支持测试）。
-- 现有 profile：`/root/n150/work/simd-poc/tts16_stage8_final.cpu.prof`、日志 `/root/n150/work/simd-poc/tts8_v00_simd.log`；现有分析：`/root/n150/work/tts-analysis.md`、`simd-design.md`。
+- 现有 profile：`$LOCAL_WORK/simd-poc/tts16_stage8_final.cpu.prof`、日志 `$LOCAL_WORK/simd-poc/tts8_v00_simd.log`；现有分析：`$LOCAL_WORK/tts-analysis.md`、`simd-design.md`。

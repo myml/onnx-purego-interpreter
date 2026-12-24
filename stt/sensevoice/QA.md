@@ -125,7 +125,7 @@
 ## 7. 复现命令（本机，仅参照）
 
 ```bash
-DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
+DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
 # 构建 demo（默认 / SIMD）
 go build -o /tmp/qa-bin/svdemo-default ./stt/sensevoice/cmd/sensevoice-demo
 GOEXPERIMENT=simd go build -o /tmp/qa-bin/svdemo-simd ./stt/sensevoice/cmd/sensevoice-demo
@@ -138,7 +138,7 @@ GOMEMLIMIT=6GiB /tmp/qa-bin/svdemo-simd    -model-dir "$DIR" -model int8 -wav "$
 # 42 s 长音频分段（int8 SIMD；不要跑 42 s 整段/fp32）
 GOEXPERIMENT=simd SENSEVOICE_LONG=1 GOMEMLIMIT=3GiB \
   SENSEVOICE_MODEL_DIR="$DIR" SENSEVOICE_LONG_MODEL=int8 \
-  SENSEVOICE_LONG_WAV=/root/n150/work/models/sensevoice/audios/long_3x13s_42s.wav \
+  SENSEVOICE_LONG_WAV=$LOCAL_WORK/models/sensevoice/audios/long_3x13s_42s.wav \
   SENSEVOICE_LONG_MAX_RSS_MB=3072 \
   go test ./stt/sensevoice -run '^TestLongAudioReal$' -v -count=1 -timeout 3m
 ```

@@ -24,7 +24,7 @@ var indexHTML string
 const (
 	maxTTSBodyBytes = 64 << 10
 	maxUploadBytes  = 25 << 20
-	maxAudioSeconds = 65
+	maxAudioSeconds = 60
 )
 
 // startUI serves the local web UI and its HTTP APIs. It runs in its own
@@ -52,13 +52,18 @@ func startUI(addr string, b *bridge) {
 	mux.HandleFunc("/api/tts", b.handleUITTS)
 	mux.HandleFunc("/api/tts/stream", b.handleUITTSStream)
 	mux.HandleFunc("/api/asr", b.handleUIASR)
+	mux.HandleFunc("/api/asr/stream", b.handleASRStreamCreate)
+	mux.HandleFunc("/api/asr/stream/", b.handleASRStreamOp)
 	mux.HandleFunc("/api/settings", b.handleUISettings)
 
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       120 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		// WriteTimeout 保持 0：/api/tts/stream 需要按句持续写出。
 	}
 
 	log.Printf("HTTP UI listening on %s", addr)
@@ -76,6 +81,30 @@ func methodAllowed(w http.ResponseWriter, r *http.Request, method string) bool {
 	return false
 }
 
+// tryAcquireSlot 非阻塞占用一个并发槽位；nil 通道表示旧测试/未初始化场景，不限制。
+func (b *bridge) tryAcquireSlot(sem chan struct{}) bool {
+	if sem == nil {
+		return true
+	}
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *bridge) releaseSlot(sem chan struct{}) {
+	if sem != nil {
+		<-sem
+	}
+}
+
+func writeAPIBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeAPIError(w, http.StatusTooManyRequests, "服务繁忙，请稍后重试")
+}
+
 func writeAPIJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -91,6 +120,11 @@ func (b *bridge) handleUITTS(w http.ResponseWriter, r *http.Request) {
 	if !methodAllowed(w, r, http.MethodPost) {
 		return
 	}
+	if !b.tryAcquireSlot(b.ttsSem) {
+		writeAPIBusy(w)
+		return
+	}
+	defer b.releaseSlot(b.ttsSem)
 	r.Body = http.MaxBytesReader(w, r.Body, maxTTSBodyBytes)
 	var request struct {
 		Text string `json:"text"`
@@ -131,6 +165,11 @@ func (b *bridge) handleUITTSStream(w http.ResponseWriter, r *http.Request) {
 	if !methodAllowed(w, r, http.MethodPost) {
 		return
 	}
+	if !b.tryAcquireSlot(b.ttsSem) {
+		writeAPIBusy(w)
+		return
+	}
+	defer b.releaseSlot(b.ttsSem)
 	r.Body = http.MaxBytesReader(w, r.Body, maxTTSBodyBytes)
 	var request struct {
 		Text string `json:"text"`
@@ -198,9 +237,19 @@ func (b *bridge) handleUIASR(w http.ResponseWriter, r *http.Request) {
 	if !methodAllowed(w, r, http.MethodPost) {
 		return
 	}
+	if !b.tryAcquireSlot(b.asrSem) {
+		writeAPIBusy(w)
+		return
+	}
+	defer b.releaseSlot(b.asrSem)
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	file, header, err := r.FormFile("file")
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "音频文件过大")
+			return
+		}
 		writeAPIError(w, http.StatusBadRequest, "无法读取音频文件")
 		return
 	}
@@ -242,6 +291,9 @@ func (b *bridge) handleUIASR(w http.ResponseWriter, r *http.Request) {
 	if info, err := os.Stat(tmpName); err != nil || info.Size() == 0 {
 		writeAPIError(w, http.StatusBadRequest, "音频文件为空")
 		return
+	} else if info.Size() >= maxUploadBytes {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, "音频文件过大")
+		return
 	}
 
 	// go ASR 后端可直接消费 16k/单声道/16-bit PCM WAV，无需 ffmpeg；其它格式
@@ -255,7 +307,7 @@ func (b *bridge) handleUIASR(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if pcm == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(
 			ctx,
@@ -283,8 +335,14 @@ func (b *bridge) handleUIASR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	text, err := b.transcribe(pcm, audioFormat{Rate: 16000, Width: 2, Channels: 1})
+	if err := r.Context().Err(); err != nil {
+		return
+	}
+	text, err := b.transcribeContext(r.Context(), pcm, audioFormat{Rate: 16000, Width: 2, Channels: 1})
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		log.Printf("UI ASR backend error: %v", err)
 		writeAPIError(w, http.StatusBadGateway, "语音识别服务暂时不可用")
 		return

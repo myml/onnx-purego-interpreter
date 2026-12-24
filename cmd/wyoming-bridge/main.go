@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Kazuhito00/onnx-purego-interpreter/stt/vad"
 )
 
 const (
@@ -332,9 +334,17 @@ type bridge struct {
 	asrClient *http.Client
 	ttsClient *http.Client
 
-	asrMu    sync.Mutex
-	ttsMu    sync.Mutex
-	settings *settingsStore
+	asrMu sync.Mutex
+	ttsMu sync.Mutex
+	// asrSem/ttsSem 是面向 Web UI 的非阻塞并发保护；重计算仍由 asrMu/ttsMu 串行化。
+	// 用 1 个槽位拒绝并发排队，避免多请求同时堆积临时文件/推理等待；Wyoming 路径不经过这里。
+	asrSem chan struct{}
+	ttsSem chan struct{}
+	// Web UI 的流式 ASR 会话：会话管理、VAD 分段与 PCM 缓冲都放在 bridge 内。
+	asrStreamVAD vad.Config
+	streamMu     sync.Mutex
+	streams      map[string]*asrStreamSession
+	settings     *settingsStore
 
 	// 后端选择：默认 "http" 保持原 OpenAI/FunASR 服务行为；"go" 时在进程内
 	// 直接调用 tts/melotts 或 stt/sensevoice（见 go_backends.go）。
@@ -354,6 +364,9 @@ func makeBridge(asrURL, asrModel, ttsURL, ttsModel, ttsVoice string, settings *s
 		asrClient:    &http.Client{Timeout: 180 * time.Second},
 		ttsClient:    &http.Client{Timeout: 300 * time.Second},
 		settings:     settings,
+		asrSem:       make(chan struct{}, 1),
+		ttsSem:       make(chan struct{}, 1),
+		streams:      make(map[string]*asrStreamSession),
 		// 默认保持原有 HTTP 后端；main 中可由 -asr-backend/-tts-backend 改为 go。
 		asrBackend: "http",
 		ttsBackend: "http",
@@ -361,8 +374,27 @@ func makeBridge(asrURL, asrModel, ttsURL, ttsModel, ttsVoice string, settings *s
 }
 
 func (b *bridge) transcribe(pcm []byte, f audioFormat) (string, error) {
+	return b.transcribeContext(context.Background(), pcm, f)
+}
+
+// transcribeContext 允许 UI 请求在客户端断开/超时时取消 HTTP 后端等待；
+// Go 后端本身是同步推理，取消只能在调用前/后检查（重活由 asrMu + asrSem 保护）。
+func (b *bridge) transcribeContext(parent context.Context, pcm []byte, f audioFormat) (string, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if b.asrBackend == "go" {
-		return b.transcribeGo(pcm, f)
+		if err := parent.Err(); err != nil {
+			return "", err
+		}
+		text, err := b.transcribeGo(pcm, f)
+		if err != nil {
+			return "", err
+		}
+		if err := parent.Err(); err != nil {
+			return "", err
+		}
+		return text, nil
 	}
 	wav, err := encodeWAV(pcm, f)
 	if err != nil {
@@ -387,7 +419,7 @@ func (b *bridge) transcribe(pcm []byte, f audioFormat) (string, error) {
 	b.asrMu.Lock()
 	defer b.asrMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 180*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.asrURL, &body)
 	if err != nil {

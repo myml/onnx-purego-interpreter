@@ -107,19 +107,19 @@
 ```bash
 # 13.6 s / 42 s 直接调用（int8；不跑 fp32 42 s 整段）
 SENSEVOICE_LONG=1 GOMEMLIMIT=3GiB SENSEVOICE_LONG_MODEL=int8 \
-  SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
-  SENSEVOICE_LONG_WAV=/root/n150/work/models/sensevoice/audios/long_3x13s_42s.wav \
+  SENSEVOICE_MODEL_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  SENSEVOICE_LONG_WAV=$LOCAL_WORK/models/sensevoice/audios/long_3x13s_42s.wav \
   SENSEVOICE_LONG_MAX_RSS_MB=3072 \
   go test ./stt/sensevoice -run '^TestLongAudioReal$' -v -count=1 -timeout 4m
 
 # voice-api 42 s HTTP 烟测（asr-long part；默认 parts 不含它）
 VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=asr-long GOMEMLIMIT=3GiB \
-  SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  SENSEVOICE_MODEL_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   go test ./cmd/voice-api -run '^TestSmokeRealBackends$' -v -count=1 -timeout 4m
 
 # bridge go ASR 42 s 烟测
 BRIDGE_GO_LONG_SMOKE=1 GOMEMLIMIT=3GiB \
-  SENSEVOICE_SMOKE_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  SENSEVOICE_SMOKE_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   go test ./cmd/wyoming-bridge -run '^TestGoASRLongSmoke$' -v -count=1 -timeout 4m
 ```
 
@@ -469,8 +469,8 @@ N150（`speech-test`）：Intel N150 4 核 E-core、8 GiB 内存；现有 FunASR
 ## 复现命令
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
-export PATH=/root/n150/.venv-onnx/bin:$PATH
+cd $LOCAL_REPO
+export PATH=$LOCAL_WORK/.venv-onnx/bin:$PATH
 
 # 性能/内存（默认跳过；fp32/int8 分进程，VmHWM 只反映该模型；13.6 s 音频需 SENSEVOICE_AUDIO_DIR）
 SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=fp32 go test ./stt/sensevoice -run TestPerfMetrics -v
@@ -483,7 +483,7 @@ go test ./stt/sensevoice -run '^$' -bench 'BenchmarkTranscribe13s' -benchtime 1x
 # 长音频分段（仅 int8；不要跑 fp32 42 s 整段）与 VAD 单测
 go test ./stt/vad -v -count=1
 SENSEVOICE_LONG=1 GOMEMLIMIT=3GiB SENSEVOICE_LONG_MODEL=int8 \
-  SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  SENSEVOICE_MODEL_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   go test ./stt/sensevoice -run '^TestLongAudioReal$' -v -count=1 -timeout 4m
 ```
 

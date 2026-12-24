@@ -802,7 +802,7 @@
 
     <footer class="frame">
       <span><span class="dot"></span>本机运行 · 音频不离开 N150</span>
-      <span>Home Assistant · Wyoming <strong>192.168.0.111:10300</strong></span>
+      <span>Home Assistant · Wyoming <strong id="wyomingHost">Wyoming 服务</strong></span>
     </footer>
   </div>
 
@@ -832,6 +832,10 @@
       const resetSettingsButton = document.getElementById("resetSettings");
       const settingsStatus = document.getElementById("settingsStatus");
       const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      const wyomingHost = document.getElementById("wyomingHost");
+      if (wyomingHost) {
+        wyomingHost.textContent = `${window.location.hostname || "localhost"}:10300`;
+      }
 
       // Decorative waveform: deterministic heights, filled as playback progresses.
       const waveBars = [];
@@ -901,18 +905,28 @@
         window.isSecureContext &&
         !!navigator.mediaDevices &&
         typeof navigator.mediaDevices.getUserMedia === "function" &&
-        typeof window.MediaRecorder !== "undefined";
+        !!AudioContextCtor &&
+        typeof AudioContextCtor.prototype.createScriptProcessor === "function";
 
       if (!canRecord) {
         recordButton.disabled = true;
-        recordButton.title = "请使用 HTTPS 地址打开";
-        recordTitle.textContent = "录音需 HTTPS 访问";
-        recordMeta.textContent = "请使用 HTTPS 地址打开";
+        recordButton.title = "录音不可用";
+        recordTitle.textContent = "录音不可用";
+        recordMeta.textContent = "需要 HTTPS 和支持 Web Audio 的浏览器";
       }
 
-      let recorder = null;
       let stream = null;
-      let chunks = [];
+      let audioCtx = null;
+      let audioSource = null;
+      let audioProcessor = null;
+      let audioGain = null;
+      let pcmPending = new Uint8Array(0);
+      let resamplePending = [];
+      let resamplePos = 0;
+      let sendChain = Promise.resolve();
+      let streamSessionId = "";
+      let streamSessionToken = 0;
+      let streamHadError = false;
       let recordStartedAt = 0;
       let timerId = 0;
       let autoStopId = 0;
@@ -1338,8 +1352,174 @@
         recordMeta.textContent = formatTime(elapsed);
       };
 
+      // 流式 ASR：浏览器用 Web Audio 采集 PCM，持续 POST 到 /api/asr/stream/{id}/chunk；
+      // 后端用在线 Silero VAD/能量按静音边界（或 max 6s）切段后识别并返回累计文本。
+      // 不再由前端固定每 2 秒切分，也不再依赖 MediaRecorder webm 块。
+      const PCM_SEND_BYTES = 16000; // 0.5 s @ 16 kHz PCM16
+
+      const resampleTo16k = (input, inputRate) => {
+        const ratio = inputRate / 16000;
+        for (let i = 0; i < input.length; i += 1) {
+          resamplePending.push(input[i]);
+        }
+        const out = [];
+        while (Math.floor(resamplePos) + 1 < resamplePending.length) {
+          const idx = Math.floor(resamplePos);
+          const frac = resamplePos - idx;
+          out.push(resamplePending[idx] * (1 - frac) + resamplePending[idx + 1] * frac);
+          resamplePos += ratio;
+        }
+        const drop = Math.floor(resamplePos);
+        if (drop > 0) {
+          resamplePending.splice(0, drop);
+          resamplePos -= drop;
+        }
+        return out;
+      };
+
+      const floatToPCM16 = (samples) => {
+        const out = new Uint8Array(samples.length * 2);
+        const view = new DataView(out.buffer);
+        for (let i = 0; i < samples.length; i += 1) {
+          let s = samples[i];
+          if (!Number.isFinite(s)) s = 0;
+          s = Math.max(-1, Math.min(1, s));
+          view.setInt16(i * 2, Math.round(s < 0 ? s * 0x8000 : s * 0x7fff), true);
+        }
+        return out;
+      };
+
+      const enqueueChunk = (bytes) => {
+        const sessionId = streamSessionId;
+        const token = streamSessionToken;
+        if (!sessionId || !bytes.length) return;
+        sendChain = sendChain.then(async () => {
+          if (token !== streamSessionToken || !sessionId) return;
+          try {
+            const response = await fetch(`/api/asr/stream/${encodeURIComponent(sessionId)}/chunk`, {
+              method: "POST",
+              headers: { "Content-Type": "application/octet-stream" },
+              body: bytes,
+            });
+            if (!response.ok) throw new Error(await responseError(response));
+            const data = await response.json();
+            if (token === streamSessionToken && data && typeof data.text === "string") {
+              transcript.value = data.text;
+            }
+          } catch (error) {
+            console.error("ASR stream chunk error", error);
+            streamHadError = true;
+          }
+        });
+      };
+
+      const appendPCM = (bytes) => {
+        if (!bytes.length || !streamSessionId) return;
+        let combined = bytes;
+        if (pcmPending.length > 0) {
+          combined = new Uint8Array(pcmPending.length + bytes.length);
+          combined.set(pcmPending, 0);
+          combined.set(bytes, pcmPending.length);
+        }
+        let offset = 0;
+        while (combined.length - offset >= PCM_SEND_BYTES) {
+          enqueueChunk(combined.slice(offset, offset + PCM_SEND_BYTES));
+          offset += PCM_SEND_BYTES;
+        }
+        pcmPending = combined.slice(offset);
+      };
+
+      const stopAudioCapture = () => {
+        if (audioProcessor) {
+          try { audioProcessor.disconnect(); } catch (error) {}
+          audioProcessor.onaudioprocess = null;
+          audioProcessor = null;
+        }
+        if (audioSource) {
+          try { audioSource.disconnect(); } catch (error) {}
+          audioSource = null;
+        }
+        if (audioGain) {
+          try { audioGain.disconnect(); } catch (error) {}
+          audioGain = null;
+        }
+        stopStream();
+        if (audioCtx) {
+          const ctx = audioCtx;
+          audioCtx = null;
+          try {
+            const closing = ctx.close();
+            if (closing && typeof closing.catch === "function") closing.catch(() => {});
+          } catch (error) {}
+        }
+      };
+
+      const resetRecordingState = () => {
+        recognizing = false;
+        streamSessionId = "";
+        streamHadError = false;
+        pcmPending = new Uint8Array(0);
+        resamplePending = [];
+        resamplePos = 0;
+        sendChain = Promise.resolve();
+      };
+
+      const cancelStreamSession = () => {
+        const sessionId = streamSessionId;
+        if (!sessionId) return;
+        fetch(`/api/asr/stream/${encodeURIComponent(sessionId)}`, { method: "DELETE" }).catch(() => {});
+      };
+
+      const finishStream = () => {
+        const sessionId = streamSessionId;
+        const token = streamSessionToken;
+        if (!sessionId) {
+          resetRecordingState();
+          resetRecordButton();
+          return;
+        }
+        if (pcmPending.length > 0) {
+          const bytes = pcmPending;
+          pcmPending = new Uint8Array(0);
+          enqueueChunk(bytes);
+        }
+        sendChain = sendChain.then(async () => {
+          if (token !== streamSessionToken) return;
+          try {
+            const response = await fetch(`/api/asr/stream/${encodeURIComponent(sessionId)}/finish`, { method: "POST" });
+            if (!response.ok) throw new Error(await responseError(response));
+            const data = await response.json();
+            if (token === streamSessionToken) {
+              const text = data && typeof data.text === "string" ? data.text : "";
+              transcript.value = text;
+              if (text.trim()) {
+                recordMeta.textContent = "识别完成";
+              } else {
+                recordMeta.textContent = "没有识别到文字";
+                showToast("没有识别到文字，请再说一次");
+              }
+              if (streamHadError) {
+                showToast("部分音频块识别失败，文本可能不完整", true);
+              }
+            }
+          } catch (error) {
+            console.error("ASR stream finish error", error);
+            if (token === streamSessionToken) {
+              recordMeta.textContent = "识别失败";
+              showToast(`识别失败：${error.message || "请稍后重试"}`, true);
+            }
+          } finally {
+            if (token === streamSessionToken) {
+              stopAudioCapture();
+              resetRecordingState();
+              resetRecordButton();
+            }
+          }
+        });
+      };
+
       const stopRecording = () => {
-        if (!recording || !recorder) return;
+        if (!recording) return;
         recording = false;
         clearRecordTimers();
         recordButton.classList.remove("recording");
@@ -1349,50 +1529,9 @@
         recordButton.title = "正在识别";
         recordTitle.textContent = "识别中…";
         recordMeta.textContent = "请稍候";
-        try {
-          if (recorder.state !== "inactive") recorder.stop();
-        } catch (error) {
-          console.error(error);
-          stopStream();
-          recorder = null;
-          resetRecordButton();
-          recordMeta.textContent = "录音失败";
-          showToast("录音停止失败，请再试一次", true);
-        }
-      };
-
-      const recognize = async (blob) => {
         recognizing = true;
-        recordButton.disabled = true;
-        recordTitle.textContent = "识别中…";
-        recordMeta.textContent = "请稍候";
-        try {
-          const filename = blob.type.includes("mp4")
-            ? "recording.mp4"
-            : blob.type.includes("ogg")
-              ? "recording.ogg"
-              : "recording.webm";
-          const form = new FormData();
-          form.append("file", blob, filename);
-          const response = await fetch("/api/asr", { method: "POST", body: form });
-          if (!response.ok) throw new Error(await responseError(response));
-          const data = await response.json();
-          const text = typeof data.text === "string" ? data.text : "";
-          transcript.value = text;
-          if (text.trim()) {
-            recordMeta.textContent = "识别完成";
-          } else {
-            recordMeta.textContent = "没有识别到文字";
-            showToast("没有识别到文字，请再说一次");
-          }
-        } catch (error) {
-          console.error(error);
-          recordMeta.textContent = "识别失败";
-          showToast(`识别失败：${error.message || "请稍后重试"}`, true);
-        } finally {
-          recognizing = false;
-          resetRecordButton();
-        }
+        stopAudioCapture();
+        finishStream();
       };
 
       const startRecording = async () => {
@@ -1410,48 +1549,39 @@
               autoGainControl: true,
             },
           });
-          const mimeCandidates = [
-            "audio/webm;codecs=opus",
-            "audio/webm",
-            "audio/mp4",
-            "audio/ogg;codecs=opus",
-          ];
-          const mimeType =
-            mimeCandidates.find((candidate) => MediaRecorder.isTypeSupported(candidate)) || "";
-          recorder = mimeType
-            ? new MediaRecorder(stream, { mimeType })
-            : new MediaRecorder(stream);
-          chunks = [];
-          recorder.ondataavailable = (event) => {
-            if (event.data && event.data.size > 0) chunks.push(event.data);
-          };
-          recorder.onerror = (event) => {
-            console.error("MediaRecorder error", event);
-            stopStream();
-            clearRecordTimers();
-            recorder = null;
-            chunks = [];
-            resetRecordButton();
-            recordMeta.textContent = "录音出错";
-            showToast("录音出错，请再试一次", true);
-          };
-          recorder.onstop = () => {
-            const blob = new Blob(chunks, {
-              type: (recorder && recorder.mimeType) || mimeType || "audio/webm",
-            });
-            chunks = [];
-            stopStream();
-            clearRecordTimers();
-            recorder = null;
-            if (blob.size === 0) {
-              resetRecordButton();
-              recordMeta.textContent = "没有录到声音";
-              showToast("没有录到声音，请再试一次", true);
-              return;
+          const response = await fetch("/api/asr/stream", { method: "POST" });
+          if (!response.ok) throw new Error(await responseError(response));
+          const data = await response.json();
+          const sessionId = data && typeof data.session_id === "string" ? data.session_id : "";
+          if (!sessionId) throw new Error("无法创建识别会话");
+          streamSessionId = sessionId;
+          streamSessionToken += 1;
+          const token = streamSessionToken;
+          pcmPending = new Uint8Array(0);
+          resamplePending = [];
+          resamplePos = 0;
+          sendChain = Promise.resolve();
+          streamHadError = false;
+          transcript.value = "";
+          audioCtx = new AudioContextCtor();
+          if (audioCtx.state === "suspended") {
+            try { await audioCtx.resume(); } catch (error) { console.warn("AudioContext resume failed", error); }
+          }
+          audioSource = audioCtx.createMediaStreamSource(stream);
+          audioProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
+          audioGain = audioCtx.createGain();
+          audioGain.gain.value = 0;
+          audioSource.connect(audioProcessor);
+          audioProcessor.connect(audioGain);
+          audioGain.connect(audioCtx.destination);
+          audioProcessor.onaudioprocess = (event) => {
+            if (!recording || token !== streamSessionToken || !streamSessionId) return;
+            const input = event.inputBuffer.getChannelData(0);
+            const resampled = resampleTo16k(input, audioCtx ? audioCtx.sampleRate : 16000);
+            if (resampled.length > 0) {
+              appendPCM(floatToPCM16(resampled));
             }
-            recognize(blob);
           };
-          recorder.start();
           recording = true;
           recordStartedAt = Date.now();
           recordButton.disabled = false;
@@ -1459,7 +1589,7 @@
           recordButton.classList.add("recording");
           recordButton.setAttribute("aria-label", "停止录音");
           recordButton.title = "停止录音";
-          recordTitle.textContent = "正在录音…";
+          recordTitle.textContent = "正在录音（停顿后出字）…";
           recordMeta.textContent = "0:00";
           timerId = window.setInterval(updateRecordTimer, 250);
           autoStopId = window.setTimeout(() => {
@@ -1467,13 +1597,13 @@
           }, 60000);
         } catch (error) {
           console.error(error);
-          stopStream();
+          cancelStreamSession();
+          stopAudioCapture();
           clearRecordTimers();
-          recorder = null;
-          chunks = [];
+          resetRecordingState();
           resetRecordButton();
           recordMeta.textContent = "麦克风不可用";
-          showToast("无法使用麦克风，请检查浏览器权限", true);
+          showToast("无法使用麦克风或识别服务，请检查权限后重试", true);
         } finally {
           starting = false;
           if (!recording) recordButton.disabled = false;

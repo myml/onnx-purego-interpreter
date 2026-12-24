@@ -92,13 +92,13 @@ state/context 开始（独立音频流）。
 3. `<父目录>/vad/silero_vad.onnx`
 4. `<父目录>/silero_vad.onnx`
 
-本机布局：`sensevoiceDir=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`，
+本机布局：`sensevoiceDir=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`，
 VAD 位于父目录 `.../sensevoice/vad/silero_vad.onnx`。模型文件不在本仓库（2.2 MB，N150 需复制）。
 
 ## 测试
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
+cd $LOCAL_REPO
 # 全部（真实 Silero 测试在模型/zh.wav 缺失时自动 Skip；本机约 1 s）
 go test ./stt/vad -v -count=1
 ```
@@ -127,3 +127,13 @@ go test ./stt/vad -v -count=1
   线性上升；15 s int8 预计接近 4 GB）。`MaxSegmentSeconds=10` 的 42 s 分段峰值 ~2.98 GB（int8），
   恰好低于 3 GB；`GOMEMLIMIT` 是软限制，部署仍需 MemoryHigh/MemoryMax 兜底。
 - VAD 模型许可证：Silero VAD 为 MIT；模型文件由使用方自行获取/部署（本仓库不包含模型权重）。
+
+## 在线流式 VAD（`Stream`）
+
+`NewStream(cfg)` 提供跨多次 `Process(samples)` 的在线分段，维护 Silero VAD 的 LSTM state/context，返回相对整个流的绝对样本下标：
+
+- 活动帧连续出现后开始段；静音达到 `MergeGapSeconds`（默认 1s）或段长达到 `MaxSegmentSeconds`（默认 10s）时吐段；
+- 末尾不足一帧用 `Flush()` 处理；
+- Silero 加载/推理失败按非 Strict 语义回退能量；此外在 VAD 判静音但每帧 RMS ≥ `max(0.005, 4*EnergyAbsFloor)` 连续 4 帧时用能量覆盖，避免低音量漏检；
+- 段前 pre-roll 与段尾 padding 使用 `PadSeconds`，保证不重叠、下标有序；
+- 原有 `Segmenter.Split`（离线整段）行为不变；`Stream` 供 `cmd/wyoming-bridge` 的 `/api/asr/stream` 会话使用。

@@ -99,6 +99,27 @@ func configureGoBackends(b *bridge, ttsBackend, asrBackend, melottsDir, sensevoi
 	}
 	b.ttsBackend = tb
 	b.asrBackend = ab
+	// 流式 ASR 会话的 VAD 配置：默认自动发现 Silero；即使 ASR 后端是 http 也保留
+	// （会话按 VAD/静音边界切段，再交给选定的 ASR 后端）。流式 UI 需要较快返回部分
+	// 结果，因此最大段长限制为 6s；显式关闭 VAD 时只用能量回退。
+	streamVAD := buildGoVADConfig(sensevoiceDir, func() goBackendOptions {
+		if len(opts) > 0 {
+			return opts[0]
+		}
+		return goBackendOptions{}
+	}())
+	if len(opts) > 0 && opts[0].VADEnabled != nil && !*opts[0].VADEnabled {
+		streamVAD.VADModelPath = ""
+	}
+	if streamVAD.MaxSegmentSeconds > 4 {
+		streamVAD.MaxSegmentSeconds = 4
+	}
+	if streamVAD.MergeGapSeconds > 0.6 {
+		// 流式 UI 用更短的停顿阈值尽快出首段文本；长音频离线仍用 1.0s 默认。
+		streamVAD.MergeGapSeconds = 0.6
+	}
+	streamVAD.Disabled = false
+	b.asrStreamVAD = streamVAD
 	if tb == "http" && ab == "http" {
 		return nil
 	}

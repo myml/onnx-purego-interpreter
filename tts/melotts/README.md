@@ -4,13 +4,7 @@
 不依赖 cgo、OpenFST C++、Python、jieba、BERT 或拼音库。ONNX 推理复用本仓库的
 `onnx`/`tensor` 包。
 
-> **最新（2026-12-25 第十七阶段）**：用户放开最热块汇编试用后，`conv1dTap5x16F32` 增加 AVX2+FMA Go 汇编（`conv1d_tap_amd64.s`，K=3/7/11，仅 SIMD 构建；默认纯 Go 回退）；asm vs Go 及 TTS 输出均逐位一致。本机 v00 ABBA 中位 **356.5→263.0ms（约 −26%）**；N150 v00 **0.737–0.777s**（上一版 1.198–1.226s，约 −38%）、短句 **0.209–0.211s**、三句 **16.05s/1445MB**；生产 TTS **0.224/0.761/0.864s**（v00 RTF≈0.745，首次快于实时），ASR **0.836/4.968/14.417s**，FAILURES 0，峰值 RSS 2.580GB。仅最热 5x16 试验，未做其他算子/ASR 汇编；正式质量评估与 ASR no-go 维持；默认构建不使用汇编。
-
-> **最新（2026-12-25 第十六阶段）**：运行期 float32 缓冲区池已落地（`tensor/pool.go`、`Dense` 所有权/`SharesBuffer`、runtime 最后使用点归还、conv1d/binary/activation/Pad 接入；conv1d 输出零初始化以避免 VAD 小形状回归）。本机 v00 ABBA 中位 **361.7→336.5ms（约 −7%）**；N150 v00 **1.198–1.226s**、短句 **0.300–0.303s**、三句 **23.09s/1408MB**；生产完整测试 TTS **0.305/1.250/1.382s**、ASR **0.851/4.978/14.343s**、峰值 RSS **2.590GB**、FAILURES 0；音频 bit-identical、ORT maxAbs 3.69921e-6。TTS no-go、ASR 当前 no-go 结论维持；生产为试运行，Python 保留回滚。
-
-> **最新（2026-12-24 第十五阶段）**：ONNX 内存规划（最后使用释放槽位）+ conv 列块细粒度并行已落地；N150 单跑三句 maxrss **3012→1465MB**（−51%），生产完整测试峰值 RSS **5.88→2.533GB**；本机 v00 ABBA 中位 **384.9→356.8ms（约 −7%）**、N150 v00 **1.221–1.229s**、短句 **0.311s**；音频仍与优化前 **bit-identical**、ORT maxAbs 仍 3.69921e-6。生产端口已按用户要求切纯 Go 试运行（TTS 0.316/1.279/1.389s，v00 RTF≈1.25 仍不实时；ASR 0.781/4.939/14.475s、峰值 2.533GB）；TTS/ASR 正式 no-go 结论维持，Python 保留回滚。新增 `internal/lowering/release_test.go`；旧阶段记录保留。
-
-> **最新（2026-12-24 第十四阶段）**：移除默认未启用 Profiler 的逐节点 `runtime.ReadMemStats` 开销后，本机 `tts-e2e` v00 **419.0ms**、harness 390–420ms、短句 `。` **120.9–128.8ms**；N150 预览 TTS `。` **0.317s**、v00 **1.257s（RTF≈1.23，仍约 1.2x 实时）**、流式 1.379s；ASR 0.825/5.550/18.266s；maxAbs 仍 3.69921e-6 / 7.74162e-8 / 7.31088e-8，与优化前 Go 输出 **bit-identical**；SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d`；预览已停止、未切生产；TTS no-go、ASR 当前 no-go 维持。此前“B 已到上限”为第十三阶段结论，本轮 N150 profile 发现观察者开销，已修正；详见 CHANGELOG/MODEL_SPECIALIZATIONS。仍不做 INT8/量化/汇编（用户选 B）。
+> **当前（2026-12-25）**：`conv1dTap5x16F32` 已有 AVX2+FMA Go 汇编（K=3/7/11，仅 `GOEXPERIMENT=simd && amd64`；默认纯 Go 回退；asm vs Go 与 TTS 输出逐位一致）；运行期 buffer 池、槽位释放与列块并行已落地。生产完整复测：TTS 短句 0.224s / v00 0.761s（音频 1.022s，RTF≈0.745）/ 流式 0.864s；本机 v00 ABBA 中位 356.5→263.0ms（约 −26%），N150 v00 0.737–0.777s。历史阶段记录见 [docs/CHANGELOG.zh-CN.md](../../docs/CHANGELOG.zh-CN.md)。当前 TTS 仍按句合成，不是句内流式；正式质量验收和回滚策略仍按试运行管理。
 
 当前实现与 sherpa-onnx 2.0.4（N150 `/opt/light-tts/melo-tts-api/app.py` 的配置）对齐：
 
@@ -34,7 +28,7 @@
 ## 资产
 
 以 N150 为准的目录：`/opt/light-tts/models/vits-melo-tts-zh_en`（本机副本：
-`/root/n150/work/tts-model`）。包只读取文件，不写目录。
+`$LOCAL_WORK/tts-model`）。包只读取文件，不写目录。
 
 - `model.onnx`：170,429,550B，IR 8 / opset 18，输入
   `x` int64[1,L]、`x_lengths` int64[1]、`tones` int64[1,L]、`sid` int64[1]、
@@ -57,7 +51,7 @@ import (
 )
 
 func main() {
-	const modelDir = "/root/n150/work/tts-model"
+	const modelDir = "$LOCAL_WORK/tts-model"
 
 	// 可选：固定随机噪声，使同一 Session 的多次合成可复现。
 	synth, err := melotts.New(modelDir,
@@ -87,7 +81,7 @@ func main() {
   得到与模型 raw 输出同口径的确定性波形（`y` 直接不缩放；`T` 与句数仍与 sherpa 一致）。
 - 与 sherpa 随机版对比时，**时长/样本数**必须一致（`samples = 512*sum(dur_ceil)`），
   波形不应逐样本比较（噪声不同）；用 log-mel 余弦/ASR 回读等指标，详见
-  `/root/n150/work/tts-analysis.md`。
+  `$LOCAL_WORK/tts-analysis.md`。
 - `WithSynthSpeed` 会覆盖 `length_scale`（与 sherpa 一致）；只设 `WithSynthLengthScale`
   时按给定值使用。
 
@@ -197,7 +191,7 @@ norm := fe.NormalizeText("今天是2026年12月24日。") // NFC + 规则 FST �
 
 参考数据位于 `testdata/`（`fst_ref.json`、`fst_rules_ref.json`、`frontend_ref.json`、
 `frontend_multi_ref.json`），来自 kaldifst 1.9.2 与 sherpa-onnx 2.0.4 的真实运行；
-生成与来源见 `/root/n150/work/tts-analysis.md` 与 `/root/n150/work/tts-model/vectors/`。
+生成与来源见 `$LOCAL_WORK/tts-analysis.md` 与 `$LOCAL_WORK/tts-model/vectors/`。
 
 > 注：默认测试只覆盖文本前端（不加载 ONNX 模型），以避免 CI/低内存机器被 170MB
 > 模型与 0.9GB 级运行时内存拖垮。模型端到端验证由 lead 在本机串行完成：
@@ -277,7 +271,7 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
     短句 `。` **137.0ms**（采样 128.6–137.2）、`a。` **163.7ms**；默认构建 v00 **3.638–3.735s**、短句
     **1.098–1.107s**、`a。` **1.198–1.249s**；maxAbs v00 **3.69921e-6** / 短句 **7.74162e-8** / `a。`
     **7.31088e-8**，默认 maxAbs **8.769e-6 / 7.497e-8 / 6.729e-8**；与优化前 Go **bit-identical**、与 ORT
-    maxAbs 仍 **3.69921e-6**。**N150 v00 1.317s（上一版 1.432s，约 −8%；RTF≈1.29，仍约 1.3x 实时，不要写
+    maxAbs 仍 **3.69921e-6**。**N150 v00 1.317s（上一版 1.432s，约 −8%；RTF≈1.29，旧预览数据（当前生产典型长文本已快于实时），不要写
     已实时）**，短句 0.424s、流式 1.446s；**本机收益与 N150 不同步，不要写 N150 因 B 方案显著变快**。
     **第十三阶段（B 扩展实测，未保留；无新代码/新二进制；HEAD `a57ed14`）**：worker 池（临时实现）未达保留
     阈值（v00 ABBA 中位 384.9→392.2ms，慢约 1.9%；短句中位 142.2→136.1ms 含 201.9ms 离群；完整日志
@@ -288,10 +282,10 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
     `conv1dTap5x16F32` 60.78%/72.55% cum、Load 7.84%、memmove/Store 3.92%、microKernel4x16 2.94%、
     Pad 闭包 2.94%、futex 1.96%、schedule/goexit0 2.94%、scheduler/goroutine 约 3–5%；旧 profile（TTS 第八阶段）
     保留为历史。**B 方案已到上限**：剩余 5x16 72.6% cum、Load 7.8%、Store/memmove 各 3.9%、scheduler 3–5%、
-    Pad 闭包 2.9%；约束下继续安全小优化预期 **<1–2%**；**不做 INT8/量化、不写汇编（用户选 B）**；再明显提速
+    Pad 闭包 2.9%；约束下继续安全小优化预期 **<1–2%**；**不做 INT8/量化；5x16 热块已加入 Go 汇编（仅 SIMD 构建，默认纯 Go 回退）**；再明显提速
     只能 A（INT8+VNNI/汇编，质量风险）或 C++/ORT。已排除/无收益：worker 池、K=11/7 全展开、非 same-shape
     binary（2.6ms/0.6%）、bias 广播（已做）、Pad 并行（已提交约 2%）、5x16/4 行/窄尾/阈值/GOAMD64、K=5（已做）、
-    PGO、SDP 裁剪。**最新 N150 仍 `4eee82f6…`（无新预览/无新二进制）；TTS no-go、ASR 当前 no-go 维持；生产仍 Python，未切。**
+    PGO、SDP 裁剪。**最新 N150 仍 `4eee82f6…`（无新预览/无新二进制）；TTS 正式质量验收未完成、ASR 质量差异/稳定性待验收 维持；当前生产为纯 Go 试运行（Python 保留回滚）。**
   - **5x16 融合内核 / K=1 专用内核 / K 循环 3-tap 展开（TTS 第七阶段，已落地）**：
     - **5x16 融合内核**（含 5x8/5x4）：10 YMM 累加器 + 2B + 1A = **13 个寄存器**；`conv1dTapGroupSize`
       自适应行分组，默认 **5 行**（`conv1dTap5RowsEnabled` 默认 true）；当 5 行组不足以填满 worker 时
@@ -332,21 +326,21 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
   ConvTranspose+col2im **~1.8%**、runtime/GC 其余；平均 **2.05–2.61 核**（宿主受干扰；N150 2.74）。
   剩余上限：5x16 cum **72.5%**、Broadcast ~**10%**（bias 广播可合并每行一次，<1%）、行尾 **5–7%**、
   Pad/binary 串行 **3–5%**（旧 profile 时点；Pad 已并行化，本轮未重跑；wall <1–2%）；**450ms 接近 5x16 FMA+store+必要 load/broadcast 下限**；
-  TTS 第九阶段 K=5 展开/bias 广播合并仅 0–2% 级，未显著改变 RTF；**B 方案（第十二阶段）**本机 v00 完整 417.6ms（采样 400/410/431；`tts-e2e` 424.5ms、仅 folding 438.6ms、harness 366–413ms；优化前约 450–487ms）、短句 137.0ms、`a。` 163.7ms；默认构建 v00 3.638–3.735s；bit-identical、ORT maxAbs 3.69921e-6；**N150 v00 1.317s（上一版 1.432s，约 −8%；RTF≈1.29，仍约 1.3x 实时，不要写已实时）、短句 0.424s、流式 1.446s；本机收益与 N150 不同步，不要写 N150 因 B 方案显著变快**。**当前 profile（B 扩展实测）**：wall 428.96ms、CPU 1.02s、平均约 2.38 核（宿主有其他负载；安静时 2.57–2.7，N150 2.74）；`conv1dTap5x16F32` 60.78%/72.55% cum、Load 7.84%、memmove/Store 3.92%、microKernel4x16 2.94%、Pad 闭包 2.94%、futex 1.96%、schedule/goexit0 2.94%、scheduler/goroutine 约 3–5%；旧 profile（TTS 第八阶段）保留为历史。**B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制；当前 v00 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化、不写汇编，用户选 B；再明显提速只能 A 或 C++/ORT）**；剩余仅非 same-shape binary（实测 <1% 未改）、共享 bias 广播已做（`289a271`；剩余 A 广播受寄存器限制，6x16 更慢已停）；**Pad 并行已落地**（154 Pads 18.22→9.68ms；ABBA 411.6→400.3ms，约 −2.7%，短句持平），不再写未合入；下一步可试 N150 组合 A/B；
+  TTS 第九阶段 K=5 展开/bias 广播合并仅 0–2% 级，未显著改变 RTF；**B 方案（第十二阶段）**本机 v00 完整 417.6ms（采样 400/410/431；`tts-e2e` 424.5ms、仅 folding 438.6ms、harness 366–413ms；优化前约 450–487ms）、短句 137.0ms、`a。` 163.7ms；默认构建 v00 3.638–3.735s；bit-identical、ORT maxAbs 3.69921e-6；**N150 v00 1.317s（上一版 1.432s，约 −8%；RTF≈1.29，旧预览数据（当前生产典型长文本已快于实时））、短句 0.424s、流式 1.446s；本机收益与 N150 不同步，不要写 N150 因 B 方案显著变快**。**当前 profile（B 扩展实测）**：wall 428.96ms、CPU 1.02s、平均约 2.38 核（宿主有其他负载；安静时 2.57–2.7，N150 2.74）；`conv1dTap5x16F32` 60.78%/72.55% cum、Load 7.84%、memmove/Store 3.92%、microKernel4x16 2.94%、Pad 闭包 2.94%、futex 1.96%、schedule/goexit0 2.94%、scheduler/goroutine 约 3–5%；旧 profile（TTS 第八阶段）保留为历史。**B 方案已到上限（第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制；当前 v00 385–405ms/完整 403.16ms、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；约束下安全小优化预期 <1–2%；不做 INT8/量化；最热 5x16 已用 Go 汇编（仅 SIMD 构建）；再明显提速只能 A 或 C++/ORT）**；剩余仅非 same-shape binary（实测 <1% 未改）、共享 bias 广播已做（`289a271`；剩余 A 广播受寄存器限制，6x16 更慢已停）；**Pad 并行已落地**（154 Pads 18.22→9.68ms；ABBA 411.6→400.3ms，约 −2.7%，短句持平），不再写未合入；下一步可试 N150 组合 A/B；
   `GOAMD64=v3`/窄尾/4 行/并行阈值 A/B 均无净收益，
   当前默认仍最好/并列最好，不改默认/不为 N150 特化；更大提升需算法级或 int8/专用内核。另可考虑裁剪 `sdp` 分支（×0，约 2.4k/10.7k 节点，**未合入**）、
   合并/特化小算子、减少临时分配；不要删除 prior 的 `RandomNormalLike`（生产需要随机性）。
   **注意：N150 v00 仍约 1.4x 实时（RTF≈1.40），不要写已实时；图优化本机收益不同步到 N150 v00。**
 - **N150 最新预览（第十二阶段，新 SIMD 二进制，SHA `4eee82f6…5defed`，`GOMEMLIMIT=3GiB GOMAXPROCS=4`）**：
-  TTS `。` **0.424s**、v00 **1.317s**（1.022s 音频，**RTF≈1.29，仍约 1.3x 实时，不要写已实时**；上一版 1.432s，
+  TTS `。` **0.424s**、v00 **1.317s**（1.022s 音频，**RTF≈1.29，旧预览数据（当前生产典型长文本已快于实时）**；上一版 1.432s，
   约 **−8%**）、流式输入 **1.446s**；ASR 2s **0.903s**（0.452）、13.6s **5.823s**（0.428）、42s **19.298s**（0.459），
   文本全匹配、FAILURES 0；峰值 RSS（含双后端）TTS v00 后 1.971GB、流式后 2.405GB、13.6s 后 3.083GB、
   42s 后 3.366GB，无 OOM；预览已停止、11300/17860 关闭；生产 10300/7860、三服务、settings SHA 未变；
-  **未切生产**。同轮默认二进制 `f024f404…12152f` 未单独 N150 实测。**B 方案本机收益（完整 417.6ms /
+  **当前为生产试运行（Python 保留回滚）**。同轮默认二进制 `f024f404…12152f` 未单独 N150 实测。**B 方案本机收益（完整 417.6ms /
   `tts-e2e` 424.5ms）与 N150 不同步；N150 v00 1.317s 较上一版 1.432s 约 −8%，但不要写“N150 因 B 方案显著变快”。**
   **第十三阶段 B 扩展失败实验已全部回滚，无新代码/新二进制、无新 N150 预览；最新 N150 仍 `4eee82f6…`
   （v00 1.317s、短句 0.424s、流式 1.446s、ASR 0.903/5.823/19.298s）；B 方案已到上限（安全小优化预期
-  <1–2%）；TTS no-go / ASR 当前 no-go 维持；用户选 B（安全小优化、不做 INT8/汇编）；生产仍 Python、未切。**
+  <1–2%）；TTS 正式质量验收未完成 / ASR 质量差异/稳定性待验收 维持；用户选 B（安全小优化、不做 INT8/汇编）；当前生产为纯 Go 试运行（Python 保留回滚）。**
 - **N150 TTS 构建变体 A/B/C/D/E（tts-analysis，干净 `3d98c26` 副本；变体测试时当前默认 `1ef1d24b…`；非最新 `4eee82f6…`；已清理）**：
   当前默认（`conv1dTapNarrowTailsEnabled=false`、`conv1dTap5RowsEnabled=true`、`conv1dParallelMinWork=500000`、
   `GOAMD64=v1`）**仍是最好的/并列最好**；相对干净 base：**A 窄尾 v00 +0.8%**、**B 4 行 +6.3%**、
@@ -354,7 +348,7 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
   0.5–1.6%、短句差 −0.6%~+0.8%（噪声级）；**B 明确慢 6.3%**、**D 无稳定收益**；**不改默认/不为 N150 特化**。
   热态：当前默认 `。` 0.4880/0.4668s、v00 1.5269/1.4924s（同轮 lead 0.461/1.444）；干净 base
   `。` 0.4991/0.4684s、v00 1.5316/1.4977s；TTS-only 峰值 1.69–2.11GB、最低 avail 4669–5074MB、无 OOM；
-  完整记录见 `/root/n150/work/n150-tts-variants-phase9.md`（未入库，描述性引用）；**最新 `4eee82f6…` 未重复变体测试（上一版 `f6fe39b4…`、`02f2df2c…` 亦未重复）**。
+  完整记录见 `$LOCAL_WORK/n150-tts-variants-phase9.md`（未入库，描述性引用）；**最新 `4eee82f6…` 未重复变体测试（上一版 `f6fe39b4…`、`02f2df2c…` 亦未重复）**。
 - **与现网 Python 对比（同一模型，已核实）**：N150 Python `melo-tts-api/app.py` 的
   `MODEL_DIR=/opt/light-tts/models/vits-melo-tts-zh_en`，加载同一 `model.onnx`（sha256
   `bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d`，与 Go 本地 `tts-model` 相同）；
@@ -368,20 +362,20 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
   **`开放时间` vs `开饭时间` 是 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug**。
   N150 五语种回归（更早 `511a91c9…`；非最新 `4eee82f6…`）7 个 WAV **3/7 相同、4/7 不同**
   （`en gold→code`、`ja/ko/zh_2s` 差异；Go 稳态慢 FunASR 3.7–4.4×；仅 7 条样本，不是 CER/WER）；
-  **ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、
+  **ASR 质量差异/稳定性待验收**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、
   保留 FunASR 回滚）。sherpa C++ 仍明显快于 Go（此前约 **6–6.6×**；2s 0.144–0.154s vs Go 本轮 0.903s/此前 0.934–0.979s；13.6s
   0.889–0.970s vs Go 本轮 5.823s/此前 6.104–6.308s；倍率随轮次/热态波动）；纯 Go 约束下 matmul 内核已接近上限，**不再重构 matmul 内核**。
 - N150 上 ORT 的 70 字基线（4 线程）为 RTF **0.759**（9.05s / 11.91s）；纯 Go 当前 SIMD v00
   RTF≈1.29，**仍不能替代 ORT/现网实时服务**（较长文本/多句会线性累加；SIMD 构建还取决于目标 CPU/
   工具链）。
 - 当前适合：离线/句级流式、低并发、正确性验证与后续优化基线；**不要**对 Web/Wyoming 承诺
-  实时 RTF。N150 最新预览已完成，TTS 仍是切生产的主要门槛、**TTS no-go**；ASR 当前建议 no-go 切生产
+  实时 RTF。N150 最新预览已完成，TTS 仍是切生产的主要门槛、**TTS 正式质量验收未完成**；ASR 质量差异/稳定性待验收
   （仅强依赖需求时灰度）；B 方案已落地：ConstantOfShape/Exp 折叠 + 同类型 Cast/单输入 Concat 清理 + Pad 并行（本机 v00 完整
   417.6ms / `tts-e2e` 424.5ms / harness 366–413ms、短句 137.0ms、`a。` 163.7ms；bit-identical，ORT maxAbs
-  3.69921e-6）；N150 v00 1.317s（较上一版约 −8%；RTF≈1.29，仍约 1.3x 实时，不要写已实时）；**第十三阶段
+  3.69921e-6）；N150 v00 1.317s（较上一版约 −8%；RTF≈1.29，旧预览数据（当前生产典型长文本已快于实时））；**第十三阶段
   B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚；无新代码/新二进制、无新 N150 预览；当前 v00
   385–405ms（完整 403.16ms）、短句 138.81ms、`a。` 156.41ms、默认 v00 3.842s；B 方案已到上限（约束下安全
-  小优化预期 <1–2%）；不做 INT8/量化、不写汇编（用户选 B）；再明显提速只能 A（INT8+VNNI/汇编，质量风险）
+  小优化预期 <1–2%）；不做 INT8/量化；5x16 热块已加入 Go 汇编（仅 SIMD 构建，默认纯 Go 回退）；再明显提速只能 A（INT8+VNNI/汇编，质量风险）
   或 C++/ORT**；剩余仅非 same-shape binary（2.6ms/0.6% 未改）、
   共享 bias 广播已做（`289a271`；剩余 A 广播受寄存器限制，6x16 更慢已停）；K=5 展开/bias 广播合并仅 0–2% 级；
   N150 变体 A/B 当前默认最优，不改默认/不为 N150 特化；更大提升需算法级或 int8/专用内核。
@@ -392,8 +386,8 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
 `lexicon.txt`/`tokens.txt`/4 个 FST 的目录：
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
-MELOTTS_MODEL_DIR=/root/n150/work/tts-model \
+cd $LOCAL_REPO
+MELOTTS_MODEL_DIR=$LOCAL_WORK/tts-model \
   go test ./tts/melotts -run 'TestFSTNormalization|TestFrontendTokenization' -v
 ```
 
@@ -404,11 +398,11 @@ MELOTTS_MODEL_DIR=/root/n150/work/tts-model \
 在内存充足时**串行**运行短文本 smoke：
 
 ```bash
-MELOTTS_MODEL_DIR=/root/n150/work/tts-model MELOTTS_E2E=1 \
+MELOTTS_MODEL_DIR=$LOCAL_WORK/tts-model MELOTTS_E2E=1 \
   go test ./tts/melotts -run TestSynthesizeShortTextSmoke -v
 ```
 
-更长的 v00 对照可使用 `/root/n150/work/tts-model/vectors/` 的固定噪声向量与
+更长的 v00 对照可使用 `$LOCAL_WORK/tts-model/vectors/` 的固定噪声向量与
 `gotest/` 参考实现；不要在 N150 或 8GB 内存机器上并发运行多个模型实例。
 
 ## 文件

@@ -70,3 +70,8 @@ examples/*/result.*
 /.claude/settings.local.json
 /CLAUDE.md
 /examples/DEIMv2/deimv2_hgnetv2_atto_640x640_500epoch_stg2.onnx
+
+# 本地/内网运维信息（禁止提交）
+*.local.md
+docs/LOCAL_ENV.local.md
+.local/

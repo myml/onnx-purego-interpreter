@@ -11,7 +11,7 @@
 ```
 
 不依赖 CGO、Python、SentencePiece、ffmpeg 或任何第三方 Go 库；仅使用标准库与本仓库的
-`onnx` / `tensor` 包。模型/特征参考与对照结论见 `/root/n150/work/asr-analysis.md`。
+`onnx` / `tensor` 包。模型/特征参考与对照结论见 `$LOCAL_WORK/asr-analysis.md`。
 
 ## 目录
 
@@ -77,7 +77,7 @@ func main() {
 
 ```bash
 go run ./stt/sensevoice/cmd/sensevoice-demo \
-  -model-dir /root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  -model-dir $LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   -model int8 -wav /path/to/16k_mono.wav
 ```
 
@@ -236,14 +236,14 @@ Fun-ASR Nano 或其它模型会被拒绝。
 
 默认模型目录（可用环境变量覆盖）：
 
-- `SENSEVOICE_MODEL_DIR` → 默认 `/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`
-- `SENSEVOICE_AUDIO_DIR` → 默认 `/root/n150/work/models/sensevoice/audios`（仅 13.6 s 基准/性能测试用）
+- `SENSEVOICE_MODEL_DIR` → 默认 `$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`
+- `SENSEVOICE_AUDIO_DIR` → 默认 `$LOCAL_WORK/models/sensevoice/audios`（仅 13.6 s 基准/性能测试用）
 
 模型/音频缺失时相关测试自动 `Skip`；`-short` 会跳过全长度（zh 5.59 s、en 7.15 s、int8）推理。
 
 ```bash
-cd /root/n150/onnx-purego-interpreter
-export PATH=/root/n150/.venv-onnx/bin:$PATH
+cd $LOCAL_REPO
+export PATH=$LOCAL_WORK/.venv-onnx/bin:$PATH
 
 # 轻量单测（不加载模型、不占内存；前端/元数据/tokenizer/CTC 解码/错误处理）
 go test ./stt/sensevoice -count=1 -run 'TestFrontendMatchesKNFReference|TestFrontendNormalizeSamples|TestApplyLFR|TestInputValidation|TestLanguageValidation|TestFrontendZhReference|TestParseONNXMetadataSynthetic|TestParseSenseVoiceMeta|TestLoadTokens|TestDecodeCTC|TestDecodeQueryFieldHandling|TestStripHelpers|TestResolveModelPath|TestNewErrors'

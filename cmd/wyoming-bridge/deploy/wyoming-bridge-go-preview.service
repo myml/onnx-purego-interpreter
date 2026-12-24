@@ -1,5 +1,5 @@
 # N150 纯 Go 备用端口预览 unit：不占用生产 10300/7860，不触碰生产 settings。
-# 仅监听 loopback；通过 SSH 隧道访问 UI（ssh -L 17860:127.0.0.1:17860 root@192.168.0.111）。
+# 仅监听 loopback；通过 SSH 隧道访问 UI（ssh -L 17860:127.0.0.1:17860 $N150_USER@$N150_HOST）。
 # 生产 bridge 与 Python 服务保持运行，因此内存更紧；本 unit 用更低上限，只做短句/2s 验证。
 [Unit]
 Description=Wyoming Bridge (pure Go preview on 11300/17860)
