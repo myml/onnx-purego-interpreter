@@ -4,6 +4,14 @@
 
 > 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms；第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限、安全小优化预期 <1–2%；N150 最新仍 `4eee82f6…`，v00 1.317s、仍约 1.3x 实时，不要写已实时；不做 INT8/量化/汇编）、剩余非 same-shape binary（2.6ms/0.6% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
 
+## 2026-12-25（arm64 NEON 5x16 试验：仅 QEMU 数值验证，未接入运行时）
+
+- N150 是 x86_64，不能原生运行 arm64；在 N150 安装 `qemu-user`（QEMU 10.0.13），确认 `qemu-aarch64 -cpu max` 可运行 Go arm64 二进制。
+- 新增 `internal/ops/conv1d_tap_arm64.s`（`conv1dTap5x16F32AsmARM64`，K=3/7/11、dilation、bias，5 行×16 列 NEON；V0-V19 累加、V20-V23 B、V24 广播 A、V25 常量 1.0）与 `conv1d_tap_arm64.go` 声明、`conv1d_tap_asm_arm64_test.go` 测试；**目前只用于 arm64 单元测试，运行时 arm64 仍走纯 Go 回退，未接入 dispatch**。
+- 修正点：arm64 Go 汇编的 `VADD` 是整数向量加，浮点 bias 用 `VADD` 会把 float 位当整数加（探针 `-5 + -2 = -1.469e-38`）；改用 `VFMLA V24.S4, V25.S4, Vacc.S4`（V25=1.0）后数值正确。
+- 验证：CT103 用 Go 1.26 交叉编译 arm64 测试二进制，上传 N150 后用 `qemu-aarch64 -cpu max` 运行 `TestConv1dTap5x16AsmMatchesRefARM64`，整数用例逐位一致、随机用例容差通过，PASS。QEMU 仅验证正确性，**不能测 arm64 性能**；真实性能仍需 arm64 机器/VM。amd64 默认/SIMD 单测回归通过。
+
+
 ## 2026-12-25（第十七阶段：5x16 热块 AVX2+FMA Go 汇编）
 
 - 用户明确放开“最热块用 Go 汇编试用”；仅 `GOEXPERIMENT=simd && amd64` 启用，默认构建仍纯 Go。
