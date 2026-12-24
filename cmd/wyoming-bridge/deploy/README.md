@@ -1,8 +1,11 @@
-# N150 部署准备清单（未执行）
+# N150 部署清单（非生产预览已完成；未切生产）
 
 本目录是 `cmd/wyoming-bridge` 的 **N150 落地准备材料**：systemd 示例、Go 构建/并排安装说明、
-模型目录规划、并行验证/切换/回滚步骤。**所有 N150 操作为计划，本次未执行、未部署、未改
-N150，也未改生产 `/root/n150/wyoming-bridge`。在 N150 实测验收前不要切生产。**
+模型目录规划、并行验证/切换/回滚步骤。
+
+> **2026-12-24 状态**：已执行**非生产预览**（备用端口 11300/17860 + 独立 settings），
+> 上传二进制/int8 模型/VAD 到新目录，实测后已停止预览进程；**未改生产 `/root/n150/wyoming-bridge`、
+> 生产 unit/端口/settings，未切生产**。预览结果见 §5.1。生产切换前仍需评估性能/验收。
 
 ## 1. N150 只读核查事实（2026-12-24，供决策）
 
@@ -40,7 +43,7 @@ N150，也未改生产 `/root/n150/wyoming-bridge`。在 N150 实测验收前不
 ```
 
 - 生产旧二进制/旧目录 `/opt/light-tts/wyoming-bridge/` **不要覆盖**，留作回滚。
-- `/opt/asr-go/models/sensevoice` 与 `/opt/light-tts/wyoming-bridge-purego` 本次均未创建/上传。
+- 预览已创建 `/opt/asr-go/models/sensevoice`（int8+tokens+VAD+测试 WAV）与 `/opt/light-tts/wyoming-bridge-purego`（default/simd 二进制 + deploy 文档）；**旧生产目录未动**。预览进程已停止，预览端口已释放。
 
 ## 3. 构建（优先在开发机交叉编译，不占 N150 磁盘）
 
@@ -181,9 +184,35 @@ chmod 0644 /opt/asr-go/models/sensevoice/model.int8.onnx \
 
 - 两次验证都先加载两个模型再串行调用；ASR 第二次仍正常，未发现初始化顺序/并发问题（bridge 与
   `stt/sensevoice`、`tts/melotts` 内部均串行化 Session）。
-- 本机是 AMD Zen5，N150 是 4×Gracemont；N150 绝对耗时/峰值未测，须按 §8 实测后再决策。
+- 本机是 AMD Zen5，N150 是 4×Gracemont；N150 的实测见 §5.1。
 - 参考（第三阶段最新值）：本机单 TTS `"。"` 默认构建约 1.14s、SIMD 约 0.346s；v00 默认 3.81s、SIMD 0.977s（见
-  `tts/melotts/README.md`）。上表联合烟测采集于 VAD/ConvTranspose 接入前的阶段，耗时可能偏保守；N150 上更慢，**TTS 仍不建议直接替代实时服务**。
+  `tts/melotts/README.md`）。上表联合烟测采集于 VAD/ConvTranspose 接入前的阶段，耗时可能偏保守。
+
+### 5.1 N150 非生产预览实测（已执行；2026-12-24）
+
+环境：N150 `speech-test`（4 核 Intel N150，AVX2/FMA），SIMD 二进制
+`/opt/light-tts/wyoming-bridge-purego/wyoming-bridge-simd`，双 go 后端、int8 ASR、Silero VAD，
+`GOMEMLIMIT=2GiB GOMAXPROCS=4`，监听 11300/17860，独立预览 settings；现网 10300/7860 与
+Python 服务保持运行。
+
+| 项目 | 结果 |
+|---|---|
+| UI `/` / `/api/settings` | 200 / 53020B；settings 正常 |
+| TTS `/api/tts` `"。"`（默认 silence_scale=0.2） | **0.691s**，2252 帧，4548B WAV |
+| TTS `/api/tts` `你好世界。`（v00） | **2.493s**，45056 帧，90156B WAV |
+| TTS `/api/tts/stream` `"。"` | **0.687s**，4504B raw PCM，44100/16-bit/mono |
+| ASR 2s 16k WAV（int8） | **5.035s**，`{"text":"开饭时间"}` |
+| ASR 13.6s（VAD 分段，int8） | **33.927s**，文本与预期标准文案逐字一致 |
+| 进程峰值 RSS（VmHWM） | 短句/2s 约 **2.03GB**；13.6s 后约 **2.67GiB**（2,796,608 kB），无 OOM |
+| Wyoming `describe`（11300） | 返回 `info`（version 1.12.0） |
+| 预览停止后 | 11300/17860 关闭；生产 10300/7860、三个 systemd 服务 active；生产 HTTP 200；未改生产 settings |
+
+相对本机（4 vCPU 开发机）N150 约慢 **2–2.5x**：SIMD TTS v00 0.977s→2.493s、短句
+0.346s→0.691s、ASR 2s 约 2.06s→5.035s、13.6s 13.96s→33.927s。**N150 上 TTS/ASR 仍各约
+2.4–2.5x 实时**（尚未达到实时替代现网的门槛）；SIMD 候选在 N150 运行正常，无 SIGILL。
+- 预览未验证项：42s 长音频在 N150（本机 int8 分段 40.9s/2.98GB，N150 预计更久）；
+  完整 Wyoming 逐事件合成/识别；生产切换与回滚演练。
+- 预览产物保留在新目录，便于后续复测；轮询/上传/测试脚本在开发机 `/root/n150/work`（未入仓库）。
 
 ## 6. 部署与生效步骤（计划）
 
@@ -300,9 +329,9 @@ ssh root@192.168.0.111 '
    - 可直接用纯 Go 双后端做预览；切生产前仍需 N150 实测 42s/int8 与 TTS 并发内存、无 OOM。
    - 仍可只切 TTS（保留 ASR HTTP 回滚）；长音频安全边界与 VAD 质量需用生产语料回归。
 2. **TTS 性能**：本机最新（2026-12-24 第三阶段）`"。"` 默认 1.14s / SIMD 0.346s；v00 `你好世界。`
-   默认 3.81s / SIMD 0.977s（本机 SIMD 约 RTF 0.96，接近实时；默认约 3.7x）。N150 更慢且未实测。
-   UI 最长 1000 字、Home Assistant 往往有数秒超时；**N150 实测前仍不建议直接替代实时服务**，
-   先做离线/低并发/短句验证，并测 N150 的 RTF。
+   默认 3.81s / SIMD 0.977s（本机 SIMD 约 RTF 0.96，接近实时；默认约 3.7x）。**N150 预览实测（SIMD）
+   v00 2.493s、短句 0.691s，约 2.4x 实时**；仍不建议直接替代现网实时服务，先异步/低并发/短句；
+   需进一步优化微内核/数据布局或以 N150 实测为准。
 3. **磁盘**：3.5G 可用；只上传 int8 ASR（240MB）+ 二进制（~20MB）；不要把 fp32 895MB、Go
    工具链（若可避免）、整个 `GOMODCACHE`/源码留在 N150。
 4. **ASR 质量**：int8 可能退化；`stt/sensevoice` 与 FunASR 解码/后处理不同；切前用生产语料
@@ -319,19 +348,18 @@ ssh root@192.168.0.111 '
 ## 8. N150 执行前检查清单（勾选）
 
 - [ ] 已备份 `wyoming-bridge.service`、`settings.json`、旧 binary sha；确认 Python 服务 active
-- [ ] 已构建默认 +（可选）SIMD 二进制；`file`/`sha256sum` 已记录；SIMD 未在 N150 验证前不作为
-      唯一二进制
-- [ ] 已上传默认二进制到 `/opt/light-tts/wyoming-bridge-purego/wyoming-bridge`，未覆盖旧目录
-- [ ] `/opt/light-tts/models/vits-melo-tts-zh_en` 七个文件 `sha256sum -c` 通过
-- [ ] `/opt/asr-go/models/sensevoice/{model.int8.onnx,tokens.txt,vad/silero_vad.onnx}` 校验通过；可选 `test_wavs/zh.wav`
-- [ ] N150 磁盘仍 ≥2GB；没有上传 fp32 模型/Go 工具链/整份模块缓存
-- [ ] N150 前台/预览端口 11300/17860 + 单独 settings 验证 `/api/tts` `"。"`、`/api/tts/stream`、
-      `/api/asr` 2s WAV 成功；`VmHWM`/journal 无 OOM/重启
-- [ ] 验证期间生产 10300/7860 与 Python 服务仍正常；未改生产 settings
-- [ ] 明确 go ASR 长音频边界：默认 VAD ≤10s、int8、42s/13.6s 在 N150 实测通过；`-vad=false` 不得用于长音频
-- [ ] 明确 TTS 仅离线/低并发（或 N150 实测 RTF 达标后再切）；HA/UI 超时与验收人确认
-- [ ] 已做一次回滚演练（恢复旧 unit、确认 HTTP TTS/ASR 可用）
-- [ ] **未在 N150 实测验收前，未把 go unit 安装为生产 `wyoming-bridge.service`**
+- [x] 已构建默认 +（可选）SIMD 二进制；`file`/`sha256sum` 已记录；**SIMD 已在 N150 预览验证**（无 SIGILL；默认二进制已上传但未单独实测）
+- [x] 已上传默认 + SIMD 二进制到 `/opt/light-tts/wyoming-bridge-purego/`（新增目录），未覆盖旧目录
+- [x] `/opt/light-tts/models/vits-melo-tts-zh_en` 七个文件 `sha256sum -c` 通过
+- [x] `/opt/asr-go/models/sensevoice/{model.int8.onnx,tokens.txt,vad/silero_vad.onnx}` 校验通过；测试 WAV 已上传
+- [x] N150 磁盘仍 ≥3G；没有上传 fp32 模型/Go 工具链/整份模块缓存
+- [x] N150 预览端口 11300/17860 + 单独 settings 验证 `/api/tts` `"。"`、`/api/tts/stream`、
+      `/api/asr` 2s WAV 成功；13.6s VAD 分段成功；`VmHWM`≈2.67GiB、journal 无 OOM/重启
+- [x] 验证期间生产 10300/7860 与 Python 服务仍正常；未改生产 settings
+- [x] 明确 go ASR 长音频边界：默认 VAD ≤10s、int8；N150 13.6s 分段已验证（42s 仅本机验证，N150 未测）；`-vad=false` 不得用于长音频
+- [x] N150 实测 TTS SIMD v00 约 2.49s（约 2.4x 实时）；结论：**不直接替代实时 TTS，先异步/短句/低并发**
+- [ ] 已做一次生产切换与回滚演练（预览已完成，但未切生产、未做生产回滚演练）
+- [ ] 未切生产：go unit 尚未安装为 `wyoming-bridge.service`；当前生产仍为 HTTP 后端
 
 ## 9. 文件
 

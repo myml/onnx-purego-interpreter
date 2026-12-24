@@ -2,7 +2,38 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 部署与预览实测、TTS/STT 性能优化（剩余热点）、长音频分段生产化与 N150 实测、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+> 说明：路线图中尚未完成的项目（N150 生产切换与完整验收（42s 长音频、完整 Wyoming 音频事件、切换/回滚演练、默认二进制 N150 实测）、TTS/STT 性能优化（剩余热点）、长音频分段生产化、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+
+## 2026-12-24（第四阶段：N150 非生产预览实测）
+
+### 预览环境与执行结果
+
+- N150 非生产预览使用 SIMD 二进制 `wyoming-bridge-simd`、双 go 后端、int8 ASR、Silero VAD；备用端口 **11300/17860**、独立预览 settings、`GOMEMLIMIT=2GiB GOMAXPROCS=4`。
+- 现网 10300/7860、生产 unit/settings 与 Python 服务保持运行未动；预览进程已停止、11300/17860 已释放；新目录 `/opt/asr-go/models/sensevoice` 与 `/opt/light-tts/wyoming-bridge-purego` 已上传并校验，生产旧目录未覆盖；**未切生产**。
+
+### 实测结果（N150，非生产预览）
+
+- UI `/`：200 / 53020B。
+- TTS `/api/tts` `。`（默认 `silence_scale=0.2`）：**0.691s**（2252 帧 / 4548B）。
+- TTS `/api/tts` v00 `你好世界。`：**2.493s**（45056 帧 / 90156B）。
+- TTS `/api/tts/stream` `。`：**0.687s**（4504B raw PCM，44100/16-bit/mono）。
+- ASR 2s（int8）：**5.035s** → `开饭时间`。
+- ASR 13.6s（VAD 分段，int8）：**33.927s**，文本与预期标准文案逐字一致。
+- Wyoming `describe`：返回 `info`（version 1.12.0）。
+- 峰值 RSS：短句/2s 约 **2.03GB**；13.6s 后约 **2.67GiB**（2,796,608 kB）；无 OOM。停止后生产 HTTP 200、服务 active、内存 available 约 6.9GB。
+- 相对本机（4 vCPU 开发机），N150 慢约 **2–2.5x**：SIMD TTS v00 0.977s → 2.493s，短句 0.346s → 0.691s，ASR 2s 约 2.06s → 5.035s，13.6s 13.96s → 33.927s。
+
+### 结论与未验证
+
+- **结论：N150 上 TTS/ASR 仍约 2.4–2.5x 实时，未达到实时替代现网门槛，暂不切生产**；可继续用于预览/离线/异步验证。
+- 未验证：N150 42s 长音频、完整 Wyoming 音频事件（逐事件合成/识别）、生产切换/回滚演练、默认二进制 N150 实测；`cmd/voice-api` 未在 N150 部署/验证。
+- 下一步：性能 / 42s N150 长音频 / 完整 Wyoming 音频事件 / 生产切换决策；仅在验收通过后才考虑生产切换。
+- `cmd/wyoming-bridge/deploy/README.md` 已由 lead 同步预览结果与部署说明；本条目与 [README.md](../README.md) 的“N150 非生产预览实测”一致。
+
+### 文档
+
+- `README.md`：新增“N150 非生产预览实测”小节（环境、实测表、相对本机对比、结论、未验证项），更新当前进展、尚未完成项、风险与测试/部署说明。
+- `docs/CHANGELOG.zh-CN.md`：追加本条目。
 
 ## 2026-12-24（第三阶段收尾：TTS 性能、ASR VAD/长音频、opset 18 第三批、N150 部署准备）
 
