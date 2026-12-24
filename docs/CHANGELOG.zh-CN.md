@@ -2,7 +2,39 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `fd1c5e71…` N150 实测、最新二进制 `1ef1d24b…` 并发/混合/语料复测、完整单二进制非 WAV 上传、TTS 性能（N150 v00 仍约 1.4x 实时，不要写已实时）与剩余热点、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归 3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
+> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `98a5e5c4…` N150 实测、最新二进制 `02f2df2c…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（N150 v00 仍约 1.4x 实时，不要写已实时）与剩余热点、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
+
+## 2026-12-24（第十阶段收尾：TTS 第九阶段部分落地 K=5/广播合并、N150 TTS 变体 A/B、第十阶段预览、opset 18 第九批）
+
+### TTS 第九阶段（部分落地：K=5 展开 + bias 广播合并；Pad 并行未合入）
+
+- `gemm` 增加 **K=5 展开**（含 2x16/1x16 等既有路径）、**bias 广播 low/high 合并**；保留的 gemm 改动默认启用，maxAbs 仍 v00 3.69921e-6 / `。` 7.74e-8 / `a。` 7.31e-8；默认+SIMD 全量测试通过。
+- 本机最新测 `/tmp/tts-v00-s9k5` **455ms**、`-s9bm` **487ms**、`-s9pad` **450ms**（host 有波动；上阶段 450–483ms），**无明确可复现提升**；N150 最新 v00 **1.411s**（上一版 1.444s，约 −2.3%，含轮次噪声）。**K=5 展开/广播合并在本机与 N150 仅 0–2% 级，未显著改变 RTF。**
+- **未保留/未合入**：Pad 并行（`padDenseWithMode` 并行、`pad_parallel_test.go`）因 simd-design subagent 在收尾前失败未验证，工作树已恢复；**不要写 Pad 并行已落地**。`GOAMD64=v3`、窄尾、4 行、并行阈值均无净收益。
+- 本机表内最近完整实测仍为 TTS 第八阶段：v00 默认 3.73–3.99s / SIMD 450.0ms（436–483ms）、`。` 157.8ms、`a。` 168.7ms；`。`/`a。` 本轮未重测。TTS v00 在 N150 仍约 1.4x 实时，不要写已实时。
+
+### N150 TTS 构建变体 A/B/C/D/E（tts-analysis，干净 `3d98c26` 副本；已清理）
+
+- 当前默认（`conv1dTapNarrowTailsEnabled=false`、`conv1dTap5RowsEnabled=true`、`conv1dParallelMinWork=500000`、`GOAMD64=v1`）**仍是最好的/并列最好**；相对干净 base：A 窄尾 v00 +0.8%、B 4 行 +6.3%、C 并行阈值 200k +0.2%、D `GOAMD64=v3` +2.2%、E A+C +1.3%；相对当前默认 A/C/E v00 慢 0.5–1.6%、短句差 −0.6%~+0.8%（噪声级）；B 明确慢 6.3%；D 无稳定收益；**不改默认/不为 N150 特化**。
+- 热态数据：当前默认 `。` 0.4880/0.4668s、v00 1.5269/1.4924s（同轮 lead 0.461/1.444）；干净 base `。` 0.4991/0.4684s、v00 1.5316/1.4977s；TTS-only 峰值 1.69–2.11GB、最低 avail 4669–5074MB、无 OOM；变体 SHA 与完整记录见 `/root/n150/work/n150-tts-variants-phase9.md`（未入库，描述性引用）；**最新 `02f2df2c…` 未重复变体测试**。
+
+### N150 第十阶段最新预览（非生产，已结束）
+
+- 最新 SIMD SHA **`02f2df2c…d260ce`**（同轮默认 `98a5e5c4…3d69ac`，本轮未 N150 实测）；`GOMEMLIMIT=3GiB GOMAXPROCS=4`、11300/17860 + 独立 settings；现网 10300/7860、三服务、settings 未动；预览停止、端口关闭；生产 HTTP 200/服务 active；**未切生产**。结果：TTS `。` **0.455s**、v00 **1.411s**（1.022s 音频，**RTF≈1.38，仍约 1.4x 实时，不要写已实时**；上一版 1.444s，约 −2.3% 含轮次噪声）、流式 **1.477s**；ASR 2s **0.944s**（RTF 0.472）、13.6s **7.027s**（0.517）、42s **21.083s**（0.502）——**本轮较上一轮 0.934/6.104/20.380 略慢（轮次/热态波动，如实记录）**，文本全匹配（42s 3× 逐字），FAILURES 0；峰值 RSS：TTS v00 后 1.998GB、流式后 2.380GB、13.6s 后 3.118GB、42s 后 **3.404GB**；无 OOM。**TTS 仍约 1.4x 实时；ASR 仍约实时（RTF≈0.47–0.52）但慢于 FunASR/sherpa。**
+- 与现网 Python 同模型对比：Python TTS `。` 0.179s、v00 0.696s（RTF≈0.68）；Go 最新 0.455/1.411s 仍慢于 Python；sherpa-onnx 2.0.4 C++ N150 4 线程 2s 0.144–0.154s、13.6s 0.889–0.970s，与 Go 一致，仍明显快于 Go（此前约 6–6.6×；本轮 ASR 较慢，倍率随轮次/热态波动）；纯 Go 约束下不再重构 matmul 内核；详见 `stt/sensevoice/QA.md`。
+- 上一版 `1ef1d24b…`（阶段九）预览历史：TTS `。` 0.461s / v00 1.444s / 流式 1.505s；ASR 0.934/6.104/20.380s；RSS 1.996/2.389/3.121/3.404GB；阶段八 `511a91c9…` 预览历史：TTS `。` 0.472s / v00 1.540s / 流式 1.622s；ASR 0.932/6.308/20.454s；RSS 1.987/2.401/3.118/3.402GB。**最新 `02f2df2c…` 未重复语料/混合/并发/变体测试；最新默认 `98a5e5c4…` 未 N150 实测**。
+- ASR 五语种回归/混合/回滚准备仍基于更早 `511a91c9…`：7 个 WAV 3/7 相同、4/7 不同；混合与 `/root/n150-backup-phase8/` 六项 sha OK（旧 binary `717ba08b…e7c83`）、回滚命令 `n150-asr-regression.md` §4.2（未入库；未执行 systemctl）；**ASR 当前建议 no-go 切生产、TTS no-go 维持**（仅强需求去依赖时非关键小流量灰度、保留 FunASR 回滚；不整体切双 go）。
+
+### opset 18 第九批（已落地）
+
+- **Cast 宽整型目标** `uint16`/`int16`/`uint32`/`uint64`（`internal/ops/cast_wide.go` + `unary.go`）；新增整型源 `int16`/`uint16`/`uint32`/`uint64` 接入既有目标；int→int 截断回绕；float→宽整型保留 saturate 偏差、`uint64 >= 2^64` 特判 `MaxUint64`；`CastLike` 自动支持；f16/bf16 仍显式错误。
+- **BitwiseAnd/Or/Xor 多向广播**（标量/1D/尾部补维/非对称；不兼容 shape 报错；8 个整型全测；`BitwiseNot` 逐元素）；测试 `cast_wide_test.go`、`bitwise_broadcast_test.go`。
+- 剩余：f16/bf16/f8、float→int saturate 偏差、`saturate` analysis 版本检查、BitShift 非 uint8、Scatter 类型矩阵、ConvTranspose 普通显式 pads 的 2D `output_padding`、GroupNorm 非 f32、版本化注册/矩阵。`Operators.md` 统计保持 **198 / ✅165 / ❌33 / Test ✅124**。
+
+### 测试与文档（第十阶段）
+
+- 本轮验证：默认全量 `go test ./...` exit 0（STT 默认约 **26.48s**）；`GOEXPERIMENT=simd` 全量 exit 0（STT 约 **8.81s**）；`go vet ./...`、`go build ./...`、`git diff --check` 通过。新增 `cast_wide_test.go`、`bitwise_broadcast_test.go`；`convtranspose_validate_test.go`、`groupnorm_validate_test.go` 已在第八批。
+- 文档同步：`README.md`（TTS 第九阶段部分落地、N150 TTS 变体、第十阶段预览、ASR 本轮略慢如实记录、opset 第九批、测试/QA/回滚引用）；`tts/melotts/README.md`；`docs/MODEL_SPECIALIZATIONS.zh-CN.md`；`Operators.md`（Cast/Bitwise；统计不变）；`cmd/wyoming-bridge/deploy/README.md`（§5.1 第十阶段预览、变体、上一版 1ef1/更早 511a 历史、§6/§7/§8）；本 CHANGELOG。旧阶段数值保留为历史并标注；未改源码/其它包 README/QA；未 commit。
 
 ## 2026-12-24（第九阶段收尾：TTS bias 融合/3 行尾、ASR 五语种回归/回滚准备、opset 18 第八批、N150 最新预览）
 

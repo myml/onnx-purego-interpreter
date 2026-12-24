@@ -51,12 +51,29 @@ func bitwiseBinaryDense[T bitwiseNumeric](a *tensor.Dense[T], bT tensor.Tensor, 
 	if !ok {
 		return nil, fmt.Errorf("Bitwise: operand type mismatch %T vs %T", a, bT)
 	}
-	ad, bd := a.Data(), b.Data()
-	out := make([]T, len(ad))
-	for i := range ad {
-		out[i] = op(ad[i], bd[i])
+	outShape, err := tensor.BroadcastShape(a.Shape(), b.Shape())
+	if err != nil {
+		return nil, fmt.Errorf("Bitwise: %w", err)
 	}
-	return []tensor.Tensor{tensor.NewDense[T](a.Shape().Clone(), out)}, nil
+	ad, bd := a.Data(), b.Data()
+	if a.Shape().Equal(b.Shape()) {
+		out := make([]T, len(ad))
+		for i := range ad {
+			out[i] = op(ad[i], bd[i])
+		}
+		return []tensor.Tensor{tensor.NewDense[T](a.Shape().Clone(), out)}, nil
+	}
+	// ONNX BitwiseAnd/Or/Xor 支持 multidirectional broadcasting（含标量/单维广播）。
+	out := make([]T, outShape.Size())
+	outStrides := tensor.Strides(outShape)
+	aStrides := tensor.Strides(a.Shape())
+	bStrides := tensor.Strides(b.Shape())
+	for i := range out {
+		ai := tensor.BroadcastIndex(i, outShape, a.Shape(), outStrides, aStrides)
+		bi := tensor.BroadcastIndex(i, outShape, b.Shape(), outStrides, bStrides)
+		out[i] = op(ad[ai], bd[bi])
+	}
+	return []tensor.Tensor{tensor.NewDense[T](outShape, out)}, nil
 }
 
 func bitwiseUnaryDense[T bitwiseNumeric](a *tensor.Dense[T], op func(T) T) []tensor.Tensor {

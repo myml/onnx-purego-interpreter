@@ -50,10 +50,10 @@
 | Sub | ✅ | ✅ | f32 f64 i32 i64 | 支持广播 |
 | Sum | ✅ | ✅ | f32 | |
 | BitShift | ✅ | | u8 | LEFT / RIGHT（仍仅 uint8） |
-| BitwiseAnd | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；广播仍未实现 |
+| BitwiseAnd | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；**第九批**：多向广播（标量/1D/尾部补维/非对称；不兼容 shape 报错；8 整型全测；`BitwiseNot` 逐元素）；测试 `bitwise_broadcast_test.go` |
 | BitwiseNot | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型明确报错 |
-| BitwiseOr | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；广播仍未实现 |
-| BitwiseXor | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；广播仍未实现 |
+| BitwiseOr | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；**第九批**：多向广播（标量/1D/尾部补维/非对称；不兼容 shape 报错；8 整型全测；`BitwiseNot` 逐元素）；测试 `bitwise_broadcast_test.go` |
+| BitwiseXor | ✅ | | i8 i16 i32 i64 u8 u16 u32 u64 | 全部 8 个整型（第六批扩展）；浮点类型与操作数类型不匹配明确报错；**第九批**：多向广播（标量/1D/尾部补维/非对称；不兼容 shape 报错；8 整型全测；`BitwiseNot` 逐元素）；测试 `bitwise_broadcast_test.go` |
 | Det | ✅ | | f32 | LU 分解，支持批处理 |
 | EyeLike | ✅ | | f32 | k（对角线偏移） |
 
@@ -216,8 +216,8 @@
 
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Cast | ✅ | ✅ | f32 f64 i32 i64 i8 u8（bool 以 u8 表示） | 目标类型：FLOAT / DOUBLE / INT8 / INT32 / INT64 / BOOL / UINT8；补齐 bool（u8）与 u8 源 → INT32 / INT64 / DOUBLE、INT32 / DOUBLE 源 → BOOL；第三批新增 UINT8 目标、f64 → int8、bool 源归一化；**整数→整数按 ONNX/ORT 截断回绕**（v13/v18/v19 均如此，`saturate` 不影响 int→int）；**float→INT8/UINT8 保留项目既有 `saturate` 夹取约定**（与 ORT 的 float→int 回绕不同；`saturate=0` 直接转换，作为已记录偏差写入 `docs/MODEL_SPECIALIZATIONS.zh-CN.md`；目标模型不受影响）；f16 / bf16 / uint16 等仍待补齐；测试 `internal/ops/cast_saturate_test.go`（`TestCastIntegerWrapsAndFloatSaturates`） |
-| CastLike | ✅ | ✅ | （与 Cast 相同） | 以目标张量的 dtype 为准 |
+| Cast | ✅ | ✅ | f32 f64 i32 i64 i8 u8（bool 以 u8 表示）；**第九批新增 int16/uint16/uint32/uint64 源/目标** | 目标类型：FLOAT / DOUBLE / INT8 / INT32 / INT64 / BOOL / UINT8；补齐 bool（u8）与 u8 源 → INT32 / INT64 / DOUBLE、INT32 / DOUBLE 源 → BOOL；第三批新增 UINT8 目标、f64 → int8、bool 源归一化；**整数→整数按 ONNX/ORT 截断回绕**（v13/v18/v19 均如此，`saturate` 不影响 int→int）；**float→INT8/UINT8 保留项目既有 `saturate` 夹取约定**（与 ORT 的 float→int 回绕不同；`saturate=0` 直接转换，作为已记录偏差写入 `docs/MODEL_SPECIALIZATIONS.zh-CN.md`；目标模型不受影响）；**第九批**：宽整型目标 `uint16`/`int16`/`uint32`/`uint64`（`cast_wide.go` + `unary.go`；`int16`/`uint16`/`uint32`/`uint64` 作为源接入既有目标；float→宽整型保留 saturate 偏差、`uint64 >= 2^64` 特判 `MaxUint64`；`CastLike` 自动支持；f16/bf16 仍显式错误）；测试 `cast_saturate_test.go`、`cast_wide_test.go` |
+| CastLike | ✅ | ✅ | （与 Cast 相同） | 以目标张量的 dtype 为准；**第九批自动支持宽整型目标/源** |
 | Constant | ✅ | ✅ | f32 f64 i32 i64 | tensor / float / int 属性 |
 | ConstantOfShape | ✅ | ✅ | f32 i32 i64 u8 bool | |
 | Identity | ✅ | ✅ | 全部类型 | 会被图优化消除 |
