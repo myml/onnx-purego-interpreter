@@ -48,7 +48,7 @@ func binaryOpF32Fast(inputs []tensor.Tensor, op binaryOpKind) (tensor.Tensor, bo
 	switch {
 	case a.Shape().Equal(b.Shape()):
 		n = a.Len()
-		dst = make([]float32, n)
+		dst = tensor.GetFloat32Uninitialized(n)
 		workers := 1
 		if n >= elementwiseParallelMin {
 			workers = activeActConfig.ParallelOpsWorkers()
@@ -56,7 +56,7 @@ func binaryOpF32Fast(inputs []tensor.Tensor, op binaryOpKind) (tensor.Tensor, bo
 		run = simdBinarySameShapeF32(op, ad, bd, dst, workers)
 	case b.Len() == 1:
 		n = a.Len()
-		dst = make([]float32, n)
+		dst = tensor.GetFloat32Uninitialized(n)
 		workers := 1
 		if n >= elementwiseParallelMin {
 			workers = activeActConfig.ParallelOpsWorkers()
@@ -64,7 +64,7 @@ func binaryOpF32Fast(inputs []tensor.Tensor, op binaryOpKind) (tensor.Tensor, bo
 		run = simdBinaryScalarF32(op, bd[0], ad, dst, false, workers)
 	case a.Len() == 1:
 		n = b.Len()
-		dst = make([]float32, n)
+		dst = tensor.GetFloat32Uninitialized(n)
 		workers := 1
 		if n >= elementwiseParallelMin {
 			workers = activeActConfig.ParallelOpsWorkers()
@@ -74,7 +74,8 @@ func binaryOpF32Fast(inputs []tensor.Tensor, op binaryOpKind) (tensor.Tensor, bo
 		return nil, false
 	}
 	if !run {
+		tensor.PutFloat32(dst)
 		return nil, false
 	}
-	return tensor.NewDense[float32](outShape, dst), true
+	return tensor.NewDenseFloat32Pooled(outShape, dst), true
 }

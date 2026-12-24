@@ -396,7 +396,7 @@ func padDenseWithMode[T tensor.Numeric](t *tensor.Dense[T], pads []int64, constV
 		outShape[d] = padBegin + cropLen + padEnd
 		maps[d] = dimMap{padBegin: padBegin, cropLen: cropLen, cropAt: cropAt}
 	}
-	out := make([]T, outShape.Size())
+	out, pooledOut := allocData[T](outShape.Size(), true)
 	isConstant := mode != "reflect" && mode != "edge"
 	workers := 1
 	if len(out) >= padParallelMin {
@@ -476,7 +476,7 @@ func padDenseWithMode[T tensor.Numeric](t *tensor.Dense[T], pads []int64, constV
 			}
 		}
 	})
-	return tensor.NewDense[T](outShape, out)
+	return wrapDense[T](outShape, out, pooledOut)
 }
 
 func normalizePads(pads []int64, ndim int) []int64 {

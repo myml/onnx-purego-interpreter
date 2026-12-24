@@ -4,6 +4,16 @@
 
 > 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms；第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限、安全小优化预期 <1–2%；N150 最新仍 `4eee82f6…`，v00 1.317s、仍约 1.3x 实时，不要写已实时；不做 INT8/量化/汇编）、剩余非 same-shape binary（2.6ms/0.6% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
 
+## 2026-12-25（第十六阶段：运行期 float32 缓冲区池）
+
+- 新增 `tensor/pool.go`：按容量 2 的幂分级的 `sync.Pool`，`GetFloat32`（清零）/`GetFloat32Uninitialized`，单缓冲区上限 32MiB；`Dense` 增加 `poolable` 所有权、`NewDenseFloat32Pooled`、`MarkNonPoolable`、`ReleaseBuffer`、`SharesBuffer`（含偏移 view 的重叠判断）。
+- `onnx/run_compiled.go`：初始化权重/输入/子图捕获/图输出不可池化；每条指令检测输入-输出、输出-输出缓冲重叠；`ReleaseSlots` 最后使用点归还池化中间缓冲区。此前 ReleaseSlots 只清引用，现在真正复用。
+- 算子接入：`conv1d` 输出用零初始化池缓冲（VAD OC=1/outL=1 回归要求）；`binary_fast`、float32 activation（Relu/LeakyRelu/Sigmoid/HardSigmoid/HardSwish/Tanh/Elu/Swish/Softmax/PRelu 等）用池化输出；`Pad` 零初始化池缓冲；Slice 暂不池化。
+- 正确性：初版池化导致 `stt/vad` 静音误判（VAD If 子图 Conv 小形状依赖零初始化），Conv 改零初始化池缓冲后修复；`stt/vad`、默认+SIMD 全量测试、`go test -race ./tensor ./onnx` 通过；音频 bit-identical、ORT maxAbs 3.69921e-6。
+- 性能：本机 v00 ABBA 中位 361.7ms→336.5ms（约 −7%）；N150 harness v00 1.198–1.226s（上一版 1.221–1.229s）、短句 0.300–0.303s（上一版 0.311s）、三句 23.09s/maxrss 1408MB（上一版 23.69s/1465MB）。池保留缓冲使生产峰值 RSS 2.533→2.590GB（略高，仍远低于原 5.88GB）。
+- 生产：新 SIMD `e1a28aba…071a`、default `926ea60b…41ed` 已部署；TTS 0.305/1.250/1.382s、ASR 0.851/4.978/14.343s、FAILURES 0；备份 `wyoming-bridge-simd-8a92b7f9`/`wyoming-bridge.service.before-stage16`；`GOMEMLIMIT=3GiB`/`GOMAXPROCS=4` 保留；Python 服务保留回滚。TTS no-go、ASR 当前 no-go 正式结论维持。
+
+
 ## 2026-12-24（第十五阶段：内存规划释放槽位、列块细粒度并行、生产端口切纯 Go 试运行）
 
 - **内存规划（第 1 项）**：`internal/lowering/plan.go` 增 `Instruction.ReleaseSlots`/`computeReleaseSlots`（图输出、初始化权重、子图捕获保护）；`onnx/run_compiled.go` 指令执行完后清空最后使用的输入槽位；新增 `internal/lowering/release_test.go`。本地三句探针峰值 3.15GB→1.63GB、存活堆 1.78GB→0.64GB；N150 单跑三句 maxrss 3012MB→1465MB（−51%）；生产完整测试峰值 RSS 5.88GB→2.533GB；音频 bit-identical、maxAbs 不变。耗时基本不变。

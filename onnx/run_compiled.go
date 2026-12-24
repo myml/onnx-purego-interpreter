@@ -43,6 +43,7 @@ func (s *Session) executeCompiledPlan(plan *lowering.Plan, arena *lowering.Arena
 	for i := range plan.InitSlots {
 		ie := &plan.InitSlots[i]
 		slots[ie.Slot] = ie.Val
+		tensor.MarkNonPoolable(ie.Val)
 	}
 
 	for _, cap := range captures {
@@ -54,11 +55,15 @@ func (s *Session) executeCompiledPlan(plan *lowering.Plan, arena *lowering.Arena
 			continue
 		}
 		slots[cap.Slot] = outerSlots[outerSlot]
+		// 捕获张量仍由外层作用域持有，不能让子图释放/池化它。
+		tensor.MarkNonPoolable(slots[cap.Slot])
 	}
 
 	for name, t := range inputs {
 		if slot, ok := plan.InputSlotMap[name]; ok {
 			slots[slot] = t
+			// 输入可能由调用方/外层继续持有，不能池化。
+			tensor.MarkNonPoolable(t)
 		}
 	}
 
@@ -157,15 +162,19 @@ func (s *Session) executeCompiledInstructions(plan *lowering.Plan, slots []tenso
 			return fmt.Errorf("engine: executing %s (%s): %w", inst.Node.Name, inst.Node.OpType, err)
 		}
 
+		// 若本指令输出与任一输入共享底层缓冲区（Identity/Dropout/Reshape 视图等），
+		// 两侧都不能归还缓冲区池；否则后续仍存活的视图会被池复用覆盖。
+		markAliasedOutputs(inputBuf[:inst.NumInputs], outputs)
 		for i, slot := range inst.OutputSlots {
 			if slot >= 0 && i < len(outputs) {
 				slots[slot] = outputs[i]
 			}
 		}
-		// 内存规划：最后一个消费者执行完后释放输入槽位引用，让 Go GC 能提前
-		// 回收中间张量；保护图输出/初始化/子图捕获由 lowering 保证。
+		// 内存规划：最后一个消费者执行完后释放输入槽位；池化张量归还 float32
+		// 缓冲区池，其余交给 Go GC。保护图输出/初始化/子图捕获由 lowering 保证。
 		for _, slot := range inst.ReleaseSlots {
 			if slot >= 0 {
+				tensor.ReleaseBuffer(slots[slot])
 				slots[slot] = nil
 			}
 		}
@@ -270,8 +279,32 @@ func collectPlanOutputs(plan *lowering.Plan, slots []tensor.Tensor) (map[string]
 			return nil, fmt.Errorf("engine: output %q not found after execution", oe.Name)
 		}
 		result[oe.Name] = t
+		// 图输出交给调用方持有，不能再被运行期池回收。
+		tensor.MarkNonPoolable(t)
 	}
 	return result, nil
+}
+
+// markAliasedOutputs 检查一条指令的输出是否与输入或彼此共享底层数据；
+// 只要共享就取消池化所有权。比较 DataPtr 而不是指针，覆盖 Reshape 视图。
+func markAliasedOutputs(inputs, outputs []tensor.Tensor) {
+	for i, out := range outputs {
+		if out == nil {
+			continue
+		}
+		for _, in := range inputs {
+			if in != nil && tensor.SharesBuffer(in, out) {
+				tensor.MarkNonPoolable(in)
+				tensor.MarkNonPoolable(out)
+			}
+		}
+		for j := 0; j < i; j++ {
+			if outputs[j] != nil && tensor.SharesBuffer(outputs[j], out) {
+				tensor.MarkNonPoolable(outputs[j])
+				tensor.MarkNonPoolable(out)
+			}
+		}
+	}
 }
 
 func recordPlanValues(plan *lowering.Plan, slots []tensor.Tensor, prefix string, values map[string]tensor.Tensor) {

@@ -353,8 +353,10 @@ func conv1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *i
 	outL := (L+padLeft+padRight-effK)/stride + 1
 
 	outShape := tensor.Shape{N, OC, outL}
-	outData := make([]T, outShape.Size())
 	xData, wData := x.Data(), w.Data()
+	// conv 的 GEMM/小形状路径可能依赖输出零初始化（VAD decoder OC=1/outL=1
+	// 的回归验证过）；这里使用零初始化的池缓冲，避免池复用时读到旧数据。
+	outData, pooledOut := allocData[T](outShape.Size(), true)
 	var biasData []T
 	if b != nil {
 		biasData = b.Data()
@@ -374,7 +376,7 @@ func conv1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *i
 		if conv1dF32Fast(xf, wf, bf, of,
 			N, C, L, OC, K, group, icPerGroup, ocPerGroup,
 			stride, dilation, padLeft, padRight, outL) {
-			return any(tensor.NewDense[float32](outShape, of)).(*tensor.Dense[T]), nil
+			return wrapDense[T](outShape, outData, pooledOut), nil
 		}
 	}
 
@@ -405,7 +407,7 @@ func conv1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *i
 		}
 	}
 
-	return tensor.NewDense[T](outShape, outData), nil
+	return wrapDense[T](outShape, outData, pooledOut), nil
 }
 
 // conv1dFusedTapEnabled 控制 SIMD 构建下 stride=1、group=1 dense conv1d 是否

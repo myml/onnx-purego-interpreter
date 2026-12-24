@@ -51,7 +51,7 @@ func opLeakyRelu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		src := t.Data()
-		data := make([]float32, t.Len())
+		data := tensor.GetFloat32Uninitialized(t.Len())
 		// SIMDEnabled=false（UseSIMD 关闭或 CPU 不支持）时 simdLeakyReluCopyF32
 		// 必须不执行；默认构建由 fallback 桩返回 false，回退标量循环。
 		if !(activeActConfig != nil && activeActConfig.SIMDEnabled() && simdLeakyReluCopyF32(src, data, alpha)) {
@@ -63,7 +63,7 @@ func opLeakyRelu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 				}
 			}
 		}
-		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
+		return []tensor.Tensor{tensor.NewDenseFloat32Pooled(t.Shape().Clone(), data)}, nil
 	case *tensor.Dense[float64]:
 		data := make([]float64, t.Len())
 		for i, v := range t.Data() {
@@ -91,13 +91,13 @@ func opPRelu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 }
 
 func reluDense[T tensor.Numeric](t *tensor.Dense[T]) *tensor.Dense[T] {
-	data := make([]T, t.Len())
+	data, pooled := allocData[T](t.Len(), true)
 	src := t.Data()
 	// float32 且 SIMD 启用时走 256-bit AVX2 副本；否则保持原标量循环。
 	if srcF, ok := any(src).([]float32); ok && activeActConfig != nil && activeActConfig.SIMDEnabled() {
 		if dstF, ok := any(data).([]float32); ok &&
 			simdReluCopyF32(srcF, dstF, actWorkersCheap(len(src))) {
-			return tensor.NewDense[T](t.Shape().Clone(), data)
+			return wrapDense[T](t.Shape().Clone(), data, pooled)
 		}
 	}
 	var zero T
@@ -108,20 +108,20 @@ func reluDense[T tensor.Numeric](t *tensor.Dense[T]) *tensor.Dense[T] {
 			}
 		}
 	})
-	return tensor.NewDense[T](t.Shape().Clone(), data)
+	return wrapDense[T](t.Shape().Clone(), data, pooled)
 }
 
 func opSigmoid(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		data := make([]float32, t.Len())
+		data := tensor.GetFloat32Uninitialized(t.Len())
 		src := t.Data()
 		forEachRangeParallel(len(src), actWorkers(len(src)), func(lo, hi int) {
 			for i := lo; i < hi; i++ {
 				data[i] = float32(1.0 / (1.0 + math.Exp(-float64(src[i]))))
 			}
 		})
-		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
+		return []tensor.Tensor{tensor.NewDenseFloat32Pooled(t.Shape().Clone(), data)}, nil
 	case *tensor.Dense[float64]:
 		data := make([]float64, t.Len())
 		for i, v := range t.Data() {
@@ -138,7 +138,7 @@ func opHardSigmoid(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, erro
 	beta := float64(node.GetAttrFloat("beta", 0.5))
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		data := make([]float32, t.Len())
+		data := tensor.GetFloat32Uninitialized(t.Len())
 		src := t.Data()
 		forEachRangeParallel(len(src), actWorkersCheap(len(src)), func(lo, hi int) {
 			for i := lo; i < hi; i++ {
@@ -151,7 +151,7 @@ func opHardSigmoid(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, erro
 				data[i] = float32(y)
 			}
 		})
-		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
+		return []tensor.Tensor{tensor.NewDenseFloat32Pooled(t.Shape().Clone(), data)}, nil
 	case *tensor.Dense[float64]:
 		data := make([]float64, t.Len())
 		for i, v := range t.Data() {
@@ -172,7 +172,7 @@ func opHardSigmoid(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, erro
 func opHardSwish(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		data := make([]float32, t.Len())
+		data := tensor.GetFloat32Uninitialized(t.Len())
 		src := t.Data()
 		forEachRangeParallel(len(src), actWorkers(len(src)), func(lo, hi int) {
 			for i := lo; i < hi; i++ {
@@ -181,7 +181,7 @@ func opHardSwish(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 				data[i] = v * hsig
 			}
 		})
-		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
+		return []tensor.Tensor{tensor.NewDenseFloat32Pooled(t.Shape().Clone(), data)}, nil
 	case *tensor.Dense[float64]:
 		data := make([]float64, t.Len())
 		for i, v := range t.Data() {
@@ -197,11 +197,11 @@ func opHardSwish(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 func opTanh(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		data := make([]float32, t.Len())
+		data := tensor.GetFloat32Uninitialized(t.Len())
 		for i, v := range t.Data() {
 			data[i] = float32(math.Tanh(float64(v)))
 		}
-		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
+		return []tensor.Tensor{tensor.NewDenseFloat32Pooled(t.Shape().Clone(), data)}, nil
 	case *tensor.Dense[float64]:
 		data := make([]float64, t.Len())
 		for i, v := range t.Data() {
@@ -338,7 +338,7 @@ func softmaxF32LastAxis(t *tensor.Dense[float32]) *tensor.Dense[float32] {
 	axisSize := shape[shape.NDim()-1]
 	outerSize := t.Len() / axisSize
 	src := t.Data()
-	out := make([]float32, t.Len())
+	out := tensor.GetFloat32Uninitialized(t.Len())
 
 	// 行ごとに独立なため、大きな入力では行単位で並列化する
 	workers := 1
@@ -371,14 +371,14 @@ func softmaxF32LastAxis(t *tensor.Dense[float32]) *tensor.Dense[float32] {
 		}
 	})
 
-	return tensor.NewDense[float32](shape.Clone(), out)
+	return tensor.NewDenseFloat32Pooled(shape.Clone(), out)
 }
 
 func opElu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	alpha := float64(node.GetAttrFloat("alpha", 1.0))
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		data := make([]float32, t.Len())
+		data := tensor.GetFloat32Uninitialized(t.Len())
 		for i, v := range t.Data() {
 			if v >= 0 {
 				data[i] = v
@@ -386,7 +386,7 @@ func opElu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 				data[i] = float32(alpha * (math.Exp(float64(v)) - 1.0))
 			}
 		}
-		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
+		return []tensor.Tensor{tensor.NewDenseFloat32Pooled(t.Shape().Clone(), data)}, nil
 	case *tensor.Dense[float64]:
 		data := make([]float64, t.Len())
 		for i, v := range t.Data() {
@@ -405,7 +405,7 @@ func opElu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 func preluF32(x, slope *tensor.Dense[float32]) *tensor.Dense[float32] {
 	xData := x.Data()
 	sData := slope.Data()
-	out := make([]float32, len(xData))
+	out := tensor.GetFloat32Uninitialized(len(xData))
 	sLen := len(sData)
 	xShape := x.Shape()
 
@@ -444,7 +444,7 @@ func preluF32(x, slope *tensor.Dense[float32]) *tensor.Dense[float32] {
 			}
 		}
 	}
-	return tensor.NewDense[float32](xShape.Clone(), out)
+	return tensor.NewDenseFloat32Pooled(xShape.Clone(), out)
 }
 
 // ── Swish (SiLU) ──
@@ -452,11 +452,11 @@ func preluF32(x, slope *tensor.Dense[float32]) *tensor.Dense[float32] {
 func opSwish(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		data := make([]float32, t.Len())
+		data := tensor.GetFloat32Uninitialized(t.Len())
 		for i, v := range t.Data() {
 			data[i] = v * float32(1.0/(1.0+math.Exp(-float64(v))))
 		}
-		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
+		return []tensor.Tensor{tensor.NewDenseFloat32Pooled(t.Shape().Clone(), data)}, nil
 	case *tensor.Dense[float64]:
 		data := make([]float64, t.Len())
 		for i, v := range t.Data() {

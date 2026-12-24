@@ -11,6 +11,8 @@
 
 > **最新（2026-12-24 第十五阶段）**：生产端口 10300/7860 已按用户要求切到纯 Go（SIMD `8a92b7f9…7276e2`、default `cf64cc74…3c736`），Python 两服务保留运行作回滚；unit 已加 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`；备份 `/root/n150-backup-go-cutover/`。15:01 曾因峰值 6.4GB 被 OOM 杀（systemd 自动重启，见 CHANGELOG）；之后落地内存规划（最后使用释放槽位）与 conv 列块并行：N150 三句单跑 maxrss 3012→1465MB、生产完整测试峰值 RSS 5.88→2.533GB；生产复测 TTS 0.316/1.279/1.389s（v00 RTF≈1.25，不写已实时）、ASR 0.781/4.939/14.475s、文本全匹配 FAILURES 0、页面 7860/10300 正常。正式 TTS no-go、ASR no-go 结论维持；当前为试运行，未回滚 Python。覆盖运行中二进制须上传 `.new` 后 `mv`，直接覆盖会 ETXTBSY。
 
+> **最新（2026-12-25 第十六阶段）**：运行期 float32 缓冲区池已部署；新 SIMD `e1a28aba…071a`、default `926ea60b…41ed`。生产复测 TTS 0.305/1.250/1.382s、ASR 0.851/4.978/14.343s、FAILURES 0、峰值 RSS 2.590GB（略高于 2.533GB，仍安全）；`GOMEMLIMIT=3GiB`/`GOMAXPROCS=4` 保留；Python 保留回滚。VAD 小形状 Conv 输出必须零初始化（池化回归修复），Slice 暂不池化；备份 `wyoming-bridge-simd-8a92b7f9`、`wyoming-bridge.service.before-stage16`。
+
 ## 1. N150 只读核查事实（2026-12-24，供决策）
 
 - 主机：`speech-test`（4 核 Intel N150，AVX2/FMA，无 AVX512）；内存 **8192MB**（约 6721MB

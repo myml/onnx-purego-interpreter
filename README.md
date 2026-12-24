@@ -20,6 +20,15 @@
 > 不适合中大规模模型推理，也不适合对高吞吐、低延迟有要求的实际生产场景；<br>
 > 本库不以替代 ONNX Runtime 为目标。
 
+## 最新状态（2026-12-25 第十六阶段：运行期 float32 缓冲区池）
+
+- **Buffer 复用（已落地）**：新增 `tensor/pool.go`（按 2 的幂容量分级的 `sync.Pool`，`GetFloat32` 零初始化 / `GetFloat32Uninitialized`，单缓冲区上限 32MiB）；`Dense` 增加 `poolable` 所有权、`NewDenseFloat32Pooled`、`MarkNonPoolable`、`ReleaseBuffer`、`SharesBuffer`；`onnx/run_compiled.go` 将输入/权重/子图捕获/图输出标记为不可回收，检测输入-输出及输出间的**缓冲区重叠**（含带偏移 view），并在 `ReleaseSlots` 最后使用点把池化中间张量归还池。**此前的 `ReleaseSlots` 只是提前清引用，这一步才真正复用内存。**
+- **接入算子**：`conv1d` 输出使用**零初始化**池缓冲（VAD 的 OC=1/outL=1 Conv 回归验证必须零初始化）；`binary_fast`、float32 activation（Relu/LeakyRelu/Sigmoid/HardSigmoid/HardSwish/Tanh/Elu/Swish/Softmax/PRelu 等）使用池化输出；`Pad` 使用零初始化池缓冲。切片暂不池化。
+- **正确性回归（已修）**：buffer 池初版导致 `stt/vad` 静音用例误判；定位为 VAD 的 `If` 子图内 Conv1d 小形状依赖输出零初始化，改为零初始化池缓冲后 `stt/vad`、全量默认/SIMD 测试、race 全通过；音频仍与优化前 **bit-identical**，ORT maxAbs 仍 3.69921e-6。
+- **实测**：本机 v00 ABBA 中位 **361.7ms→336.5ms（约 −7%）**；N150 harness v00 **1.198–1.226s**（上一版 1.221–1.229s）、短句 **0.300–0.303s**（上一版 0.311s）；三句文本 **23.09s / maxrss 1408MB**（上一版 23.69s / 1465MB）。代价是池会暂时保留缓冲区，生产完整测试峰值 RSS **2.590GB**（上一版 2.533GB，略高但远低于原 5.88GB），无 OOM。
+- **生产复测（第 16 阶段，2026-12-25）**：TTS `。` **0.305s**、v00 **1.250s**、流式 **1.382s**；ASR 2s **0.851s**、13.6s **4.978s**、42s **14.343s**；文本匹配、FAILURES 0；页面 200、三服务 active。最新 SIMD SHA **`e1a28aba…071a`**、default `926ea60b…41ed`；备份 `/root/n150-backup-go-cutover/wyoming-bridge-simd-8a92b7f9` 与 `wyoming-bridge.service.before-stage16`；unit 仍含 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`。**TTS 仍不实时（v00 RTF≈1.22）、ASR 当前 no-go，正式结论维持；当前为生产端口试运行，Python 保留回滚。**
+- 测试：默认+SIMD 全量 `go test ./...` exit 0；`go test -race ./tensor ./onnx` 通过；`go vet`/`go build`/`git diff --check` 通过；新增 `tensor/pool_test.go`。
+
 ## 最新状态（2026-12-24 第十五阶段）
 
 > 以下历史段落（包括第十四阶段“未切生产”）均为当时记录；当前生产端口已按用户要求切到纯 Go 试运行，最新以本块与 [CHANGELOG](docs/CHANGELOG.zh-CN.md) 为准。

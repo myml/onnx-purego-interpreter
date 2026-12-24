@@ -28,6 +28,9 @@ type Tensor interface {
 type Dense[T Numeric] struct {
 	shape Shape
 	data  []T
+	// poolable 表示 data 来自运行期 float32 缓冲区池，且当前没有别名；
+	// 只有 lowering 在最后使用点才可以调用 ReleaseBuffer 归还。
+	poolable bool
 }
 
 // NewDense creates a new Dense tensor with the given shape and data.
@@ -40,6 +43,18 @@ func NewDense[T Numeric](shape Shape, data []T) *Dense[T] {
 		panic(fmt.Sprintf("tensor: data length %d does not match shape %v (expected %d)", len(data), shape, expected))
 	}
 	return &Dense[T]{shape: shape.Clone(), data: data}
+}
+
+// NewDenseFloat32Pooled wraps a float32 buffer obtained from GetFloat32 /
+// GetFloat32Uninitialized. The tensor is marked poolable; the runtime returns
+// the buffer to the pool after its last use only if lowering can prove it has
+// no aliases. The buffer is not copied.
+func NewDenseFloat32Pooled(shape Shape, data []float32) *Dense[float32] {
+	expected := shape.Size()
+	if len(data) != expected {
+		panic(fmt.Sprintf("tensor: data length %d does not match shape %v (expected %d)", len(data), shape, expected))
+	}
+	return &Dense[float32]{shape: shape.Clone(), data: data, poolable: true}
 }
 
 // NewDenseZeros creates a zero-filled Dense tensor.
@@ -72,6 +87,46 @@ func (d *Dense[T]) Len() int { return len(d.data) }
 // Data returns the underlying flat data slice.
 // 内部のフラットデータスライスを返す。
 func (d *Dense[T]) Data() []T { return d.data }
+
+// MarkNonPoolable 取消池化所有权（通常因为该张量与输入/输出共享底层数据）。
+func (d *Dense[T]) MarkNonPoolable() {
+	if d != nil {
+		d.poolable = false
+	}
+}
+
+// ReleaseBuffer 把池化缓冲区归还到 float32 缓冲区池并解除数据引用。
+// 调用方必须保证这个张量已到最后使用点且没有任何别名；否则会破坏仍存活的视图。
+func (d *Dense[T]) ReleaseBuffer() {
+	if d == nil || !d.poolable {
+		return
+	}
+	d.poolable = false
+	if b, ok := any(d.data).([]float32); ok {
+		PutFloat32(b)
+		d.data = nil
+	}
+}
+
+// MarkNonPoolable 对任意 Tensor 取消池化所有权；非池化张量是 no-op。
+func MarkNonPoolable(t Tensor) {
+	if t == nil {
+		return
+	}
+	if p, ok := t.(interface{ MarkNonPoolable() }); ok {
+		p.MarkNonPoolable()
+	}
+}
+
+// ReleaseBuffer 对任意 Tensor 归还池化缓冲区；非池化张量是 no-op。
+func ReleaseBuffer(t Tensor) {
+	if t == nil {
+		return
+	}
+	if p, ok := t.(interface{ ReleaseBuffer() }); ok {
+		p.ReleaseBuffer()
+	}
+}
 
 // Clone returns a deep copy of the tensor.
 // テンソルのディープコピーを返す。

@@ -4,6 +4,8 @@
 不依赖 cgo、OpenFST C++、Python、jieba、BERT 或拼音库。ONNX 推理复用本仓库的
 `onnx`/`tensor` 包。
 
+> **最新（2026-12-25 第十六阶段）**：运行期 float32 缓冲区池已落地（`tensor/pool.go`、`Dense` 所有权/`SharesBuffer`、runtime 最后使用点归还、conv1d/binary/activation/Pad 接入；conv1d 输出零初始化以避免 VAD 小形状回归）。本机 v00 ABBA 中位 **361.7→336.5ms（约 −7%）**；N150 v00 **1.198–1.226s**、短句 **0.300–0.303s**、三句 **23.09s/1408MB**；生产完整测试 TTS **0.305/1.250/1.382s**、ASR **0.851/4.978/14.343s**、峰值 RSS **2.590GB**、FAILURES 0；音频 bit-identical、ORT maxAbs 3.69921e-6。TTS no-go、ASR 当前 no-go 结论维持；生产为试运行，Python 保留回滚。
+
 > **最新（2026-12-24 第十五阶段）**：ONNX 内存规划（最后使用释放槽位）+ conv 列块细粒度并行已落地；N150 单跑三句 maxrss **3012→1465MB**（−51%），生产完整测试峰值 RSS **5.88→2.533GB**；本机 v00 ABBA 中位 **384.9→356.8ms（约 −7%）**、N150 v00 **1.221–1.229s**、短句 **0.311s**；音频仍与优化前 **bit-identical**、ORT maxAbs 仍 3.69921e-6。生产端口已按用户要求切纯 Go 试运行（TTS 0.316/1.279/1.389s，v00 RTF≈1.25 仍不实时；ASR 0.781/4.939/14.475s、峰值 2.533GB）；TTS/ASR 正式 no-go 结论维持，Python 保留回滚。新增 `internal/lowering/release_test.go`；旧阶段记录保留。
 
 > **最新（2026-12-24 第十四阶段）**：移除默认未启用 Profiler 的逐节点 `runtime.ReadMemStats` 开销后，本机 `tts-e2e` v00 **419.0ms**、harness 390–420ms、短句 `。` **120.9–128.8ms**；N150 预览 TTS `。` **0.317s**、v00 **1.257s（RTF≈1.23，仍约 1.2x 实时）**、流式 1.379s；ASR 0.825/5.550/18.266s；maxAbs 仍 3.69921e-6 / 7.74162e-8 / 7.31088e-8，与优化前 Go 输出 **bit-identical**；SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d`；预览已停止、未切生产；TTS no-go、ASR 当前 no-go 维持。此前“B 已到上限”为第十三阶段结论，本轮 N150 profile 发现观察者开销，已修正；详见 CHANGELOG/MODEL_SPECIALIZATIONS。仍不做 INT8/量化/汇编（用户选 B）。
