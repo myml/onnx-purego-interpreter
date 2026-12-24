@@ -13,6 +13,9 @@ import (
 func opReduceMin(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axes := resolveReduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axes) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		return []tensor.Tensor{reduceMinDense(x, axes, keepDims)}, nil
@@ -57,6 +60,9 @@ func reduceMinDense[T tensor.Numeric](x *tensor.Dense[T], axes []int, keepDims b
 func opReduceL1(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axesInt := resolveReduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axesInt) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		// ReduceL1 = ReduceSum(Abs(x))
@@ -72,6 +78,9 @@ func opReduceL1(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) 
 func opReduceL2(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axesInt := resolveReduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axesInt) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		sqData := make([]float32, x.Len())
@@ -118,6 +127,9 @@ func opMean(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 func opReduceLogSum(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axes := resolveReduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axes) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		result := reduceSumDense(x, axes, keepDims, false)
@@ -132,6 +144,9 @@ func opReduceLogSum(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, err
 func opReduceLogSumExp(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axes := resolveReduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axes) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		// exp(x) then sum then log

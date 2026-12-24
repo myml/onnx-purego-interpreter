@@ -489,14 +489,8 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 	switch {
 	case node.OpType == "ReduceSum":
 		c.checkReduceAxes(node, version, reduceSumAxesInputSince, conflict)
-		if hasAttr("noop_with_empty_axes") && node.GetAttrInt("noop_with_empty_axes", 0) != 0 {
-			unsupported("ReduceSum noop_with_empty_axes=1 is not implemented")
-		}
 	case isReduceOp(node.OpType):
 		c.checkReduceAxes(node, version, reduceOtherAxesInputSince, conflict)
-		if hasAttr("noop_with_empty_axes") && node.GetAttrInt("noop_with_empty_axes", 0) != 0 {
-			unsupported(fmt.Sprintf("%s noop_with_empty_axes=1 is not implemented", node.OpType))
-		}
 
 	case node.OpType == "Squeeze" || node.OpType == "Unsqueeze":
 		if version >= squeezeAxesInputSince {
@@ -515,12 +509,8 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 		} else if hasInput(1) || hasInput(2) {
 			conflict(fmt.Sprintf("Pad opset %d takes pads/value from attributes; input form is only valid from opset 11", version))
 		}
-		if hasInput(3) {
-			if version < padAxesInputSince {
-				conflict(fmt.Sprintf("Pad opset %d has no axes input (the 4th input was added in opset 18)", version))
-			} else {
-				unsupported("Pad opset 18 'axes' input is not implemented (runtime only pads over all axes)")
-			}
+		if hasInput(3) && version < padAxesInputSince {
+			conflict(fmt.Sprintf("Pad opset %d has no axes input (the 4th input was added in opset 18)", version))
 		}
 
 	case node.OpType == "Slice":
@@ -561,12 +551,8 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 		}
 
 	case node.OpType == "Reshape":
-		if hasAttr("allowzero") {
-			if version < reshapeAllowZeroSince {
-				conflict(fmt.Sprintf("Reshape opset %d has no 'allowzero' attribute (added in opset 14)", version))
-			} else if node.GetAttrInt("allowzero", 0) != 0 {
-				unsupported("Reshape allowzero=1 is not implemented (0-dim handling always follows allowzero=0)")
-			}
+		if hasAttr("allowzero") && version < reshapeAllowZeroSince {
+			conflict(fmt.Sprintf("Reshape opset %d has no 'allowzero' attribute (added in opset 14)", version))
 		}
 
 	case node.OpType == "Clip":
@@ -596,10 +582,6 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 					Message: fmt.Sprintf("%s opset %d < 13 without 'axis': default axis=1 (flatten mode) is used", node.OpType, version)})
 		}
 
-	case node.OpType == "LayerNormalization":
-		if len(node.Outputs) > 1 {
-			unsupported("LayerNormalization with Mean/InvStdDev outputs is not implemented (runtime emits Y only)")
-		}
 	}
 }
 

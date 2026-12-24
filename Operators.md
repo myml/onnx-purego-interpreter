@@ -135,7 +135,7 @@
 | Dropout | ✅ | ✅ | f32 f64 i32 i64 u8 | 推理时直通 |
 | GroupNormalization | ✅ | ✅ | f32 | num_groups / num_channels 缩放 |
 | InstanceNormalization | ✅ | ✅ | f32 f64 | |
-| LayerNormalization | ✅ | ✅ | f32 | opset 17 |
+| LayerNormalization | ✅ | ✅ | f32 | opset 17；支持多输出 `Mean` / `InvStdDev`；`stash_type` 仅支持 1（非 1 明确报错）；f16 / f64 待后续补齐 |
 | LRN | ✅ | ✅ | f32 | |
 | RMSNormalization | ✅ | ✅ | f32 | SimplifiedLayerNormalization 别名 |
 | LpNormalization | ✅ | | f32 | L1 / L2 |
@@ -149,9 +149,9 @@
 | DepthToSpace | ✅ | ✅ | f32 | DCR / CRD 模式 |
 | Expand | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
 | Flatten | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | axis 属性 |
-| Reshape | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 零拷贝视图，支持 0 / -1 |
+| Reshape | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 零拷贝视图，支持 0 / -1；支持 `allowzero`（opset 14+：`allowzero=1` 时 0 为显式零维；0 与 -1 同用时保留 -1 为未知维；旧版本忽略） |
 | SpaceToDepth | ✅ | ✅ | f32 | |
-| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 同时支持属性与输入两种形式 |
+| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 同时支持属性与输入两种形式；opset 18 `num_outputs` 已支持（`split` 输入的边界情况待后续补齐） |
 | Squeeze | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | opset < 13 / ≥ 13 |
 | Tile | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
 | Transpose | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
@@ -168,7 +168,7 @@
 | GatherElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | GatherND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | NonZero | ✅ | ✅ | f32 i64 u8 | 输出：i64 |
-| Pad | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | constant / reflect / edge；支持负 pads（裁剪）及裁剪 + padding 组合；本次修复负 pads 下溢 panic，新增 1-D/2-D 回归单测（`internal/ops/pad_negative_test.go`） |
+| Pad | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | constant / reflect / edge；支持负 pads（裁剪）及裁剪 + padding 组合；opset 18 `axes`（第 4 输入）已支持（旧版本忽略）；本次修复负 pads 下溢 panic，新增 1-D/2-D 回归单测（`internal/ops/pad_negative_test.go`） |
 | ScatterElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | ScatterND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | Slice | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 支持负索引 |
@@ -193,6 +193,8 @@
 | Xor | ✅ | | bool(u8) | |
 
 ## 归约
+
+> **opset 18 语义：** 10 个 Reduce 算子（ReduceL1、ReduceL2、ReduceLogSum、ReduceLogSumExp、ReduceMax、ReduceMean、ReduceMin、ReduceProd、ReduceSum、ReduceSumSquare）均支持 `noop_with_empty_axes`，并按 opset 18 的 axes 来源优先级处理（axes 输入优先于属性）。
 
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
@@ -246,7 +248,7 @@
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | GridSample | ✅ | ✅ | f32 | bilinear / nearest，align_corners |
-| Resize | ✅ | ✅ | f32 | nearest / linear，coord_transform |
+| Resize | ✅ | ✅ | f32 | nearest / linear，coord_transform；opset 18 的 `axes` / `antialias` 等高级属性仍待补齐（analysis 保留 warning） |
 | AffineGrid | ❌ | | | |
 | ImageDecoder | ❌ | | | |
 

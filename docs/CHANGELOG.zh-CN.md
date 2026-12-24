@@ -2,7 +2,48 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（接入现有 Web/Wyoming 单二进制与生产部署、TTS/STT 性能优化、N150 实测与 VAD/分段服务化、SIMD P1/完整接线）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+> 说明：路线图中尚未完成的项目（N150 部署与实测、TTS/STT 性能优化、VAD/分段服务化、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+
+## 2026-12-24（第二阶段收尾：conv1d 优化、opset 18 P1、语音服务接入原型）
+
+### conv1d 性能优化
+
+- `internal/ops/conv.go` 的 3-D `conv1d` float32 路径改为 im2col + 现有 GEMM（支持 stride / dilation / 正负 pad / group / bias；K=1 特化、scratch 复用、按输出通道并行）。
+- 默认构建即比原标量四重循环快约 9x；`GOEXPERIMENT=simd` 再约 2x。
+- MeloTTS 实测：v00 `你好世界。` 优化前 47.4s → 默认 5.29s → SIMD 2.44s；`。` 11.7s → 1.50s → 0.70s；`a。` 13.8s → 1.61s → 0.79s。
+- 零噪声与 ORT 的 maxAbs：v00 默认 8.77e-6 / SIMD 1.09e-5；短文本约 1e-7。
+- 剩余热点：`ConvTranspose` 1-D、depthwise、elementwise/activation、norm/attention；**N150 未实测**，TTS 仍非实时（v00 RTF 约 5.2 默认 / 2.4 SIMD）。
+
+### opset 18 P1 五项
+
+- `Pad` 18 `axes`（第 4 输入；旧版本忽略；负 padding 仍支持）。
+- 10 个 Reduce 的 `noop_with_empty_axes` + axes 来源优先级。
+- `Reshape` 的 `allowzero`。
+- `Split` 18 的 `num_outputs`。
+- `LayerNormalization` 多输出 `Mean` / `InvStdDev`；`stash_type != 1` 明确报错。
+- `analysis` 中对应 warning 已移除；仍有 Resize 18 的 `axes` / `antialias` 等剩余 warning。
+- 测试：`internal/ops/opset18_semantics_test.go`、`internal/analysis/reshape_allowzero_test.go`。
+- 剩余 P1：Resize 18 高级属性、Cast 全矩阵、LayerNorm f16/f64、Split `split` 输入边界、版本化注册/矩阵等。
+
+### 语音服务接入原型
+
+- 新增 `cmd/voice-api`：纯 Go OpenAI 兼容语音 API（`/v1/audio/speech` WAV、`/v1/audio/speech/stream` raw PCM s16le + `X-Audio-*` 头、`/v1/audio/transcriptions` 16k mono 16-bit WAV、`/health`）；默认懒加载；纯 Go 接收后端，不依赖 Python；性能/内存限制与 N150 风险见 `cmd/voice-api/README.md`。
+- 新增 `cmd/wyoming-bridge`：把现有 Web/Wyoming bridge 以新目录纳入 fork（embed `web/index.html`）；默认 `-tts-backend=http -asr-backend=http` 保持现网行为；`-tts-backend=go -asr-backend=go` 可进程内调用 `tts/melotts` / `stt/sensevoice`；`go build ./cmd/wyoming-bridge` 得到单二进制（Web UI + Wyoming + 进程内模型；非 WAV 上传在 UI 中仍走 ffmpeg；模型权重外置）。详见 `cmd/wyoming-bridge/README.md`。
+- 本机开发副本实测（非 N150）：纯 Go TTS `。` 整段 2.31s / 流式 2.19s、约 880MB；ASR int8 2s `开饭时间` 2.88s、约 1082MB。
+- **尚未部署 N150**；`cmd/wyoming-bridge` 默认仍为 HTTP 后端，未改动现有 `/root/n150/wyoming-bridge` 与 N150 环境；当前不替代线上 TTS/STT 服务。完整单二进制仍需解决 ffmpeg/非 WAV 上传与性能、VAD/部署。
+
+### 验证
+
+- `MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...`：全绿（含 `cmd/voice-api`、`cmd/wyoming-bridge` 回归测试、`stt/sensevoice` 约 40s）。
+- `go vet ./...`、`go build ./...`：通过。
+- `GOEXPERIMENT=simd go test ./internal/ops ./onnx ./tts/melotts`：通过。
+- `git diff --check`：干净。
+
+### 文档
+
+- `README.md`：更新当前进展、SIMD/conv1d 状态、TTS 端到端验证表与性能数字、opset 18 P1、语音服务接入章节（启动示例，本机与 N150 路径）、测试命令；继续明确尚未部署/未替代线上。
+- `Operators.md`：更新 Pad、Reduce、Reshape、Split、LayerNormalization、Resize 备注；统计数字不变。
+- `docs/CHANGELOG.zh-CN.md`：追加本条目。
 
 ## 2026-12-24（补充：Pad 负 padding 修复、TTS 端到端验证）
 

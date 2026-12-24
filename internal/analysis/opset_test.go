@@ -402,6 +402,12 @@ func TestUsageConflicts(t *testing.T) {
 		base("TopK", 9, map[string]ir.AttrValue{"k": testInt(2)}, "x"),
 		base("Softmax", 13, nil, "x"),
 		base("Softmax", 11, map[string]ir.AttrValue{"axis": testInt(1)}, "x"),
+		// 已实现的 opset 18/14/17 语义：合法用法不再产生 warning。
+		{name: "Pad18_axes_input", op: "Pad", version: 18, inputs: []string{"x", "pads", "val", "axes"}, nOut: 1},
+		{name: "Reshape14_allowzero1", op: "Reshape", version: 14, attrs: map[string]ir.AttrValue{"allowzero": testInt(1)}, inputs: []string{"x", "shape"}, nOut: 1},
+		{name: "LayerNorm18_multi_output", op: "LayerNormalization", version: 18, inputs: []string{"x", "scale", "bias"}, nOut: 3},
+		{name: "ReduceSum18_noop", op: "ReduceSum", version: 18, attrs: map[string]ir.AttrValue{"noop_with_empty_axes": testInt(1)}, inputs: []string{"x", "axes"}, nOut: 1},
+		{name: "ReduceMax18_noop", op: "ReduceMax", version: 18, attrs: map[string]ir.AttrValue{"noop_with_empty_axes": testInt(1)}, inputs: []string{"x", "axes"}, nOut: 1},
 
 		// 属性/输入迁移矛盾：error。
 		{name: "ReduceMax18_axes_attr", op: "ReduceMax", version: 18, attrs: map[string]ir.AttrValue{"axes": testInts(1)}, inputs: []string{"x"}, nOut: 1, wantErr: "opset/usage-conflict"},
@@ -429,13 +435,8 @@ func TestUsageConflicts(t *testing.T) {
 		{name: "TopK9_k_input", op: "TopK", version: 9, inputs: []string{"x", "k"}, nOut: 1, wantErr: "opset/usage-conflict"},
 
 		// 合法但当前实现未覆盖的 opset 18 语义：warning（不是 error）。
-		{name: "Pad18_axes_input", op: "Pad", version: 18, inputs: []string{"x", "pads", "val", "axes"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
 		{name: "Resize18_axes_attr", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"axes": testInts(2, 3)}, inputs: []string{"x", "", "scales", "sizes"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
-		{name: "Reshape14_allowzero1", op: "Reshape", version: 14, attrs: map[string]ir.AttrValue{"allowzero": testInt(1)}, inputs: []string{"x", "shape"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
-		{name: "LayerNorm18_multi_output", op: "LayerNormalization", version: 18, inputs: []string{"x", "scale", "bias"}, nOut: 3, wantWarn: "opset/unsupported-semantics"},
 		{name: "Softmax11_default_axis", op: "Softmax", version: 11, inputs: []string{"x"}, nOut: 1, wantWarn: "opset/legacy-softmax-default"},
-		{name: "ReduceSum18_noop", op: "ReduceSum", version: 18, attrs: map[string]ir.AttrValue{"noop_with_empty_axes": testInt(1)}, inputs: []string{"x", "axes"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
-		{name: "ReduceMax18_noop", op: "ReduceMax", version: 18, attrs: map[string]ir.AttrValue{"noop_with_empty_axes": testInt(1)}, inputs: []string{"x", "axes"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
 	}
 
 	for _, c := range cases {

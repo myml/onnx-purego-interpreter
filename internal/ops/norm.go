@@ -119,43 +119,111 @@ func batchNorm[T tensor.Numeric](x, scale, bias, mean, variance *tensor.Dense[T]
 func opLayerNormalization(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	axis := int(node.GetAttrInt("axis", -1))
 	epsilon := float64(node.GetAttrFloat("epsilon", 1e-5))
+	nOut := len(node.Outputs)
+	if nOut > 3 {
+		return nil, fmt.Errorf("LayerNormalization: at most 3 outputs (Y, Mean, InvStdDev), got %d", nOut)
+	}
+	// opset 17+ 的 LayerNormalization 可额外输出 Mean 与 InvStdDev；仅当节点声明多个输出时计算。
+	wantStats := nOut > 1
+	if wantStats {
+		if st := node.GetAttrInt("stash_type", 1); st != 1 {
+			return nil, fmt.Errorf("LayerNormalization: stash_type=%d is not supported for Mean/InvStdDev outputs", st)
+		}
+	}
 
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
+		ndim := x.Shape().NDim()
+		if axis < 0 {
+			axis += ndim
+		}
+		if axis < 0 || axis >= ndim {
+			return nil, fmt.Errorf("LayerNormalization: axis=%d out of range for rank %d", axis, ndim)
+		}
 		scale := inputs[1].(*tensor.Dense[float32])
 		var bias *tensor.Dense[float32]
 		if len(inputs) > 2 && inputs[2] != nil {
 			bias = inputs[2].(*tensor.Dense[float32])
 		}
-		return []tensor.Tensor{layerNormF32(x, scale, bias, axis, epsilon)}, nil
+		innerSize := 1
+		for d := axis; d < ndim; d++ {
+			innerSize *= x.Shape()[d]
+		}
+		if scale.Len() != innerSize {
+			return nil, fmt.Errorf("LayerNormalization: scale has %d elements, want %d for shape %v axis %d", scale.Len(), innerSize, x.Shape(), axis)
+		}
+		if bias != nil && bias.Len() != innerSize {
+			return nil, fmt.Errorf("LayerNormalization: bias has %d elements, want %d for shape %v axis %d", bias.Len(), innerSize, x.Shape(), axis)
+		}
+		if !wantStats {
+			return []tensor.Tensor{layerNormF32(x, scale, bias, axis, epsilon)}, nil
+		}
+		y, mean, invStd := layerNormF32Stats(x, scale, bias, axis, epsilon, true)
+		outs := make([]tensor.Tensor, nOut)
+		outs[0] = y
+		if nOut > 1 {
+			outs[1] = mean
+		}
+		if nOut > 2 {
+			outs[2] = invStd
+		}
+		return outs, nil
 	default:
 		return nil, fmt.Errorf("LayerNormalization: unsupported type %T", inputs[0])
 	}
 }
 
+// layerNormF32 只计算 Y，供单输出路径与历史调用方使用。
 func layerNormF32(x, scale, bias *tensor.Dense[float32], axis int, epsilon float64) *tensor.Dense[float32] {
+	y, _, _ := layerNormF32Stats(x, scale, bias, axis, epsilon, false)
+	return y
+}
+
+// layerNormF32Stats 计算 LayerNormalization 的 Y；wantStats 为 true 时同时计算
+// Mean 与 InvStdDev：形状与 X 同秩、axis 及之后的维度置 1；dtype 为 FLOAT（stash_type=1）。
+// 该语义自 opset 17 引入；调用方负责版本/属性校验。计算顺序与原有实现一致。
+func layerNormF32Stats(x, scale, bias *tensor.Dense[float32], axis int, epsilon float64, wantStats bool) (*tensor.Dense[float32], *tensor.Dense[float32], *tensor.Dense[float32]) {
 	shape := x.Shape()
 	ndim := shape.NDim()
-	if axis < 0 { axis += ndim }
+	if axis < 0 {
+		axis += ndim
+	}
+	if axis < 0 || axis >= ndim {
+		// 非法 axis 由 opLayerNormalization 先行校验；此处仅返回 nil 防止直接调用 panic。
+		return nil, nil, nil
+	}
 
 	outerSize := 1
-	for d := 0; d < axis; d++ { outerSize *= shape[d] }
+	for d := 0; d < axis; d++ {
+		outerSize *= shape[d]
+	}
 	innerSize := 1
-	for d := axis; d < ndim; d++ { innerSize *= shape[d] }
+	for d := axis; d < ndim; d++ {
+		innerSize *= shape[d]
+	}
 
 	xData := x.Data()
 	out := make([]float32, len(xData))
 	scaleData := scale.Data()
 	var biasData []float32
-	if bias != nil { biasData = bias.Data() }
+	if bias != nil {
+		biasData = bias.Data()
+	}
+	var meanData, invStdData []float32
+	if wantStats {
+		meanData = make([]float32, outerSize)
+		invStdData = make([]float32, outerSize)
+	}
 
 	for o := 0; o < outerSize; o++ {
 		base := o * innerSize
 		xSlice := xData[base : base+innerSize] // BCE
-		oSlice := out[base : base+innerSize]    // BCE
+		oSlice := out[base : base+innerSize]   // BCE
 		// Compute mean
 		var sum float64
-		for i := 0; i < innerSize; i++ { sum += float64(xSlice[i]) }
+		for i := 0; i < innerSize; i++ {
+			sum += float64(xSlice[i])
+		}
 		mean := sum / float64(innerSize)
 		// Compute variance
 		var varSum float64
@@ -165,15 +233,31 @@ func layerNormF32(x, scale, bias *tensor.Dense[float32], axis int, epsilon float
 		}
 		variance := varSum / float64(innerSize)
 		invStd := 1.0 / math.Sqrt(variance+epsilon)
+		if wantStats {
+			meanData[o] = float32(mean)
+			invStdData[o] = float32(invStd)
+		}
 
 		for i := 0; i < innerSize; i++ {
 			v := (float64(xSlice[i]) - mean) * invStd
 			v *= float64(scaleData[i])
-			if biasData != nil { v += float64(biasData[i]) }
+			if biasData != nil {
+				v += float64(biasData[i])
+			}
 			oSlice[i] = float32(v)
 		}
 	}
-	return tensor.NewDense[float32](shape.Clone(), out)
+
+	statsShape := shape.Clone()
+	for d := axis; d < ndim; d++ {
+		statsShape[d] = 1
+	}
+	var mean, invStd *tensor.Dense[float32]
+	if wantStats {
+		mean = tensor.NewDense[float32](statsShape.Clone(), meanData)
+		invStd = tensor.NewDense[float32](statsShape, invStdData)
+	}
+	return tensor.NewDense[float32](shape.Clone(), out), mean, invStd
 }
 
 // InstanceNormalization: Y = scale * (X - mean) / sqrt(var + epsilon) + bias

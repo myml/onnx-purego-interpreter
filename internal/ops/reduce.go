@@ -102,52 +102,76 @@ func topKDense[T tensor.Numeric](t *tensor.Dense[T], k, axis int, largest bool) 
 	}, nil
 }
 
-// resolveReduceAxes resolves axes for Reduce ops.
-// ReduceSum: axes moved to input at opset 13.
-// Other Reduce ops: axes moved to input at opset 18.
-// For compatibility, both sources are checked with fallback.
-func resolveReduceAxes(node *ir.Node, inputs []tensor.Tensor) []int {
-	// ReduceSum switched at opset 13; all others at opset 18
-	threshold := int64(18)
-	if node.OpType == "ReduceSum" {
-		threshold = 13
+// reduceAxisThreshold 返回 Reduce 算子 axes 从属性迁移到输入的 opset 阈值。
+// ReduceSum 在 opset 13 迁移，其余 Reduce 在 opset 18 迁移。
+func reduceAxisThreshold(opType string) int64 {
+	if opType == "ReduceSum" {
+		return 13
 	}
+	return 18
+}
+
+// reduceAxesFromInput 从第 2 个输入（axes）读取 int64 轴列表；缺失或类型不符时返回 nil。
+func reduceAxesFromInput(inputs []tensor.Tensor) []int {
+	if len(inputs) <= 1 || inputs[1] == nil {
+		return nil
+	}
+	axT, ok := inputs[1].(*tensor.Dense[int64])
+	if !ok {
+		return nil
+	}
+	axes := make([]int, 0, axT.Len())
+	for _, a := range axT.Data() {
+		axes = append(axes, int(a))
+	}
+	return axes
+}
+
+// resolveReduceAxes 解析 Reduce 家族的 axes。
+// 版本 >= 阈值时输入优先、属性回退；旧版本（以及未知的 OpsetVersion=-1/0）属性优先、
+// 输入回退。未知版本不再猜测成 opset 18，避免新语义误作用于缺 opset 信息的模型。
+func resolveReduceAxes(node *ir.Node, inputs []tensor.Tensor) []int {
+	threshold := reduceAxisThreshold(node.OpType)
+	attrAxes := node.GetAttrInts("axes", nil)
 	var axes []int
-	if node.OpsetVersion >= threshold || (node.OpsetVersion == 0 && threshold == 18) {
-		// opset 18+: axes from input first
-		if len(inputs) > 1 && inputs[1] != nil {
-			if axT, ok := inputs[1].(*tensor.Dense[int64]); ok {
-				for _, a := range axT.Data() {
-					axes = append(axes, int(a))
-				}
-			}
-		}
+	if node.OpsetVersion >= threshold {
+		// opset 阈值以上：axes 为输入；保留属性回退以兼容非标准导出器。
+		axes = reduceAxesFromInput(inputs)
 		if len(axes) == 0 {
-			// fallback to attribute for compatibility
-			for _, a := range node.GetAttrInts("axes", nil) {
+			for _, a := range attrAxes {
 				axes = append(axes, int(a))
 			}
 		}
-	} else {
-		// opset < 18: axes from attribute first
-		for _, a := range node.GetAttrInts("axes", nil) {
-			axes = append(axes, int(a))
-		}
-		if len(axes) == 0 && len(inputs) > 1 && inputs[1] != nil {
-			if axT, ok := inputs[1].(*tensor.Dense[int64]); ok {
-				for _, a := range axT.Data() {
-					axes = append(axes, int(a))
-				}
-			}
-		}
+		return axes
+	}
+	// 旧版本或未知版本：axes 为属性；输入仅作回退（单边提供时仍能正确解析）。
+	for _, a := range attrAxes {
+		axes = append(axes, int(a))
+	}
+	if len(axes) == 0 {
+		axes = reduceAxesFromInput(inputs)
 	}
 	return axes
+}
+
+// reduceNoopEmpty 判断是否应按 noop_with_empty_axes=1 且空 axes 返回输入本身。
+// 版本分派：ReduceSum 自 opset 13 支持该属性，其余 Reduce 自 opset 18 支持；
+// 明确早于该版本的节点忽略该属性，未知版本（<=0）按属性存在处理。
+func reduceNoopEmpty(node *ir.Node, axes []int) bool {
+	if len(axes) != 0 || node.GetAttrInt("noop_with_empty_axes", 0) == 0 {
+		return false
+	}
+	threshold := reduceAxisThreshold(node.OpType)
+	return node.OpsetVersion <= 0 || node.OpsetVersion >= threshold
 }
 
 // ReduceMax
 func opReduceMax(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axes := resolveReduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axes) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
@@ -204,6 +228,9 @@ func reduceMeta(shape tensor.Shape, axes []int, keepDims bool) (tensor.Shape, ma
 func opReduceProd(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axes := reduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axes) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		return []tensor.Tensor{reduceProdDense(x, axes, keepDims)}, nil
@@ -253,6 +280,9 @@ func reduceProdDense[T tensor.Numeric](x *tensor.Dense[T], axes []int, keepDims 
 func opReduceSumSquare(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axes := reduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axes) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		return []tensor.Tensor{reduceSumSquareDense(x, axes, keepDims)}, nil
@@ -362,8 +392,8 @@ func reduceMaxDense[T tensor.Numeric](x *tensor.Dense[T], axes []int, keepDims b
 // ReduceSum
 func opReduceSum(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
-	noopEmpty := node.GetAttrInt("noop_with_empty_axes", 0) != 0
 	axes := resolveReduceAxes(node, inputs)
+	noopEmpty := reduceNoopEmpty(node, axes)
 
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
@@ -382,6 +412,9 @@ func opReduceSum(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 func opReduceMean(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	keepDims := node.GetAttrInt("keepdims", 1) != 0
 	axes := resolveReduceAxes(node, inputs)
+	if reduceNoopEmpty(node, axes) {
+		return []tensor.Tensor{inputs[0]}, nil
+	}
 
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:

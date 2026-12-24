@@ -20,15 +20,24 @@ func opReshape(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	newShape := make(tensor.Shape, shapeDense.Len())
 	totalSize := data.Shape().Size()
 	unknownIdx := -1
+	// Reshape-14 的 allowzero：0 表示显式零维，而不是沿用输入维度。
+	// 仅 opset >= 14 生效（未知版本 <=0 按属性存在处理）；更早版本忽略该属性，保持旧语义。
+	allowZero := node.GetAttrInt("allowzero", 0) != 0
+	if node.OpsetVersion > 0 && node.OpsetVersion < 14 {
+		allowZero = false
+	}
 
 	for i, v := range shapeDense.Data() {
-		if v == 0 {
-			// 0 means keep original dimension
+		if v == 0 && !allowZero {
+			// allowzero=0：0 means keep original dimension
 			if i < data.Shape().NDim() {
 				newShape[i] = data.Shape()[i]
 			} else {
 				newShape[i] = 1
 			}
+		} else if v == 0 {
+			// allowzero=1：0 是显式的零维
+			newShape[i] = 0
 		} else if v == -1 {
 			unknownIdx = i
 			newShape[i] = -1
@@ -48,6 +57,9 @@ func opReshape(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 			return nil, fmt.Errorf("Reshape: cannot infer dimension with zero-size known dimensions")
 		}
 		newShape[unknownIdx] = totalSize / known
+	}
+	if newShape.Size() != totalSize {
+		return nil, fmt.Errorf("Reshape: cannot reshape %v (size %d) to %v (size %d)", data.Shape(), totalSize, newShape, newShape.Size())
 	}
 
 	// Create new tensor with copied data
@@ -466,6 +478,9 @@ func splitDense[T tensor.Numeric](x *tensor.Dense[T], node *ir.Node, inputs []te
 	if axis < 0 {
 		axis += ndim
 	}
+	if axis < 0 || axis >= ndim {
+		return nil, fmt.Errorf("Split: axis %d out of range for rank %d", axis, ndim)
+	}
 	axisSize := shape[axis]
 
 	var splits []int
@@ -485,17 +500,47 @@ func splitDense[T tensor.Numeric](x *tensor.Dense[T], node *ir.Node, inputs []te
 		}
 	}
 	if len(splits) == 0 {
-		numOutputs := len(node.Outputs)
+		numOutputs := 0
+		// num_outputs 是 Split-18 新增属性；旧版本忽略它，保持旧语义；未知版本按存在处理。
+		if (node.OpsetVersion <= 0 || node.OpsetVersion >= 18) && node.Attrs["num_outputs"] != nil {
+			numOutputs = int(node.GetAttrInt("num_outputs", 0))
+			if numOutputs <= 0 {
+				return nil, fmt.Errorf("Split: num_outputs must be positive, got %d", numOutputs)
+			}
+			if n := len(node.Outputs); n > 0 && n != numOutputs {
+				return nil, fmt.Errorf("Split: num_outputs=%d does not match %d declared outputs", numOutputs, n)
+			}
+		}
+		newSemantics := node.OpsetVersion >= 18 || (node.OpsetVersion <= 0 && numOutputs > 0)
 		if numOutputs == 0 {
-			numOutputs = 2
+			numOutputs = len(node.Outputs)
+			if numOutputs == 0 {
+				numOutputs = 2
+			}
 		}
-		splitSize := axisSize / numOutputs
-		for i := 0; i < numOutputs; i++ {
-			splits = append(splits, splitSize)
-		}
-		rem := axisSize - splitSize*numOutputs
-		if rem > 0 {
-			splits[len(splits)-1] += rem
+		if newSemantics {
+			if numOutputs > axisSize {
+				return nil, fmt.Errorf("Split: num_outputs=%d exceeds axis size %d", numOutputs, axisSize)
+			}
+			// Split-18：不可整除时前 n-1 块取 ceil(axisSize/n)，最后一块更小。
+			div := axisSize / numOutputs
+			if axisSize%numOutputs != 0 {
+				div++
+			}
+			for i := 0; i < numOutputs; i++ {
+				splits = append(splits, div)
+			}
+			splits[numOutputs-1] += axisSize - div*numOutputs
+		} else {
+			// 旧版本兼容路径：保持原先"余数加到末块"的行为。
+			splitSize := axisSize / numOutputs
+			for i := 0; i < numOutputs; i++ {
+				splits = append(splits, splitSize)
+			}
+			rem := axisSize - splitSize*numOutputs
+			if rem > 0 {
+				splits[len(splits)-1] += rem
+			}
 		}
 	}
 

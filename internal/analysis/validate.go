@@ -600,12 +600,26 @@ func inferReshape(g *ir.Graph, node *ir.Node, inputs []valueInfo) ir.Shape {
 	total := product(inputs[0].shape)
 	known := int64(1)
 	negOne := -1
+	// allowzero=1（opset 14+）：形状中的 0 是显式零维，不再从输入 shape 复制；
+	// 此时形状中同时存在 0 与 -1 是非法的，-1 无法推断，保留 -1 作为未知维。
+	allowZero := node.GetAttrInt("allowzero", 0) != 0
+	if node.OpsetVersion > 0 && node.OpsetVersion < 14 {
+		allowZero = false
+	}
+	hasZero := false
 	for i, d := range out {
 		switch d {
 		case 0:
+			if allowZero {
+				hasZero = true
+				break
+			}
 			if i < len(inputs[0].shape) {
 				out[i] = inputs[0].shape[i]
 				d = out[i]
+			} else {
+				out[i] = 1
+				d = 1
 			}
 		case -1:
 			negOne = i
@@ -615,7 +629,7 @@ func inferReshape(g *ir.Graph, node *ir.Node, inputs []valueInfo) ir.Shape {
 			known *= d
 		}
 	}
-	if negOne >= 0 && total > 0 && known > 0 {
+	if negOne >= 0 && total > 0 && known > 0 && !(allowZero && hasZero) {
 		out[negOne] = total / known
 	}
 	return out

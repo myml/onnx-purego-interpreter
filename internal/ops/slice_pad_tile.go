@@ -211,21 +211,66 @@ func sliceDense[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, par
 
 // Pad
 func opPad(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
+	if len(inputs) == 0 || inputs[0] == nil {
+		return nil, fmt.Errorf("Pad: no input")
+	}
 	var padsData []int64
 	var constVal float32
+	ndim := inputs[0].Shape().NDim()
 
 	// opset >= 11: pads from input[1]
+	padsProvided := false
 	if len(inputs) > 1 && inputs[1] != nil {
 		if pt, ok := inputs[1].(*tensor.Dense[int64]); ok {
 			padsData = pt.Data()
+			padsProvided = true
 		}
 	}
 	// opset <= 10: pads from attribute
-	if padsData == nil {
+	if !padsProvided {
 		padsData = node.GetAttrInts("pads", nil)
 	}
-	if padsData == nil {
+	if padsData == nil && !padsProvided {
 		return nil, fmt.Errorf("Pad: no pads provided")
+	}
+
+	// Pad-18 的 axes 输入（optional 第 4 输入）：把部分轴的 pads 映射为完整的
+	// 2*ndim 数组。旧版本（<18）忽略该输入，保持旧语义；未知版本（<=0）按存在处理。
+	axesProvided := false
+	var axesData []int64
+	if len(inputs) > 3 && inputs[3] != nil && (node.OpsetVersion <= 0 || node.OpsetVersion >= 18) {
+		at, ok := inputs[3].(*tensor.Dense[int64])
+		if !ok {
+			return nil, fmt.Errorf("Pad: axes input must be int64, got %T", inputs[3])
+		}
+		axesData = at.Data()
+		axesProvided = true
+	}
+	if axesProvided {
+		numAxes := len(axesData)
+		if len(padsData) != 2*numAxes {
+			return nil, fmt.Errorf("Pad: pads length %d does not match 2*len(axes)=%d", len(padsData), 2*numAxes)
+		}
+		fullPads := make([]int64, 2*ndim)
+		seen := make([]bool, ndim)
+		for i, rawAxis := range axesData {
+			ax := int(rawAxis)
+			if ax < 0 {
+				ax += ndim
+			}
+			if ax < 0 || ax >= ndim {
+				return nil, fmt.Errorf("Pad: axes[%d]=%d out of range for rank %d", i, rawAxis, ndim)
+			}
+			if seen[ax] {
+				return nil, fmt.Errorf("Pad: duplicate axis %d in axes", ax)
+			}
+			seen[ax] = true
+			fullPads[ax] = padsData[i]
+			fullPads[ndim+ax] = padsData[numAxes+i]
+		}
+		padsData = fullPads
+	} else {
+		padsData = normalizePads(padsData, ndim)
 	}
 
 	// constant value from input[2] (opset >= 11) or attribute (opset <= 10)

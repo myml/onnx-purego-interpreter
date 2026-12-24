@@ -323,6 +323,24 @@ func conv1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *i
 		biasData = b.Data()
 	}
 
+	// float32 快速路径：im2col/等价布局 + 现有 GEMM 内核（convGemmF32 系列）。
+	// 非 float32 或形状/属性不满足条件时返回 false，继续走下面的标量循环。
+	// activeConvConfig 的 UseSIMD / UseTiledGEMM / UseParallelConv 均在
+	// convGemmF32* / gemmF32Auto 中生效；UseSIMD=false 时回退标量 GEMM。
+	if xf, ok := any(xData).([]float32); ok {
+		wf := any(wData).([]float32)
+		var bf []float32
+		if biasData != nil {
+			bf = any(biasData).([]float32)
+		}
+		of := any(outData).([]float32)
+		if conv1dF32Fast(xf, wf, bf, of,
+			N, C, L, OC, K, group, icPerGroup, ocPerGroup,
+			stride, dilation, padLeft, padRight, outL) {
+			return any(tensor.NewDense[float32](outShape, of)).(*tensor.Dense[T]), nil
+		}
+	}
+
 	for n := 0; n < N; n++ {
 		for g := 0; g < group; g++ {
 			for oc := 0; oc < ocPerGroup; oc++ {
@@ -351,6 +369,177 @@ func conv1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *i
 	}
 
 	return tensor.NewDense[T](outShape, outData), nil
+}
+
+// conv1dF32Fast 用 im2col + float32 GEMM 计算 1-D 卷积（输入 [N,C,L]，
+// 权重 [OC, IC/group, K]，输出 [N,OC,outL]）。支持 stride、dilation、
+// 正向/负向（裁剪）pad、group 与 bias；返回 false 表示不适用，由调用方
+// 走通用标量路径。
+//
+// 每次 (n,g) 只构建 [icPerGroup*K, outL] 的 col 矩阵并通过 scratch 池复用；
+// 1x1/stride=1/无 pad 时输入本身就是 col 布局，直接做 GEMM，不复制。
+// 并行化按输出通道 M 行分块（由 conv1dGemmF32 完成），GEMM 的分块、SIMD 与
+// 列并行策略复用 convGemmF32 / convGemmF32WithBias。
+func conv1dF32Fast(
+	xData, wData, biasData, outData []float32,
+	N, C, L, OC, K, group, icPerGroup, ocPerGroup,
+	stride, dilation, padLeft, padRight, outL int,
+) bool {
+	if outL <= 0 || N < 0 || C < 0 || OC < 0 || icPerGroup <= 0 || ocPerGroup <= 0 ||
+		K <= 0 || group <= 0 || stride <= 0 || dilation <= 0 {
+		return false
+	}
+	if group*icPerGroup != C || group*ocPerGroup != OC {
+		return false
+	}
+	colSize := icPerGroup * K
+	if OC*colSize > len(wData) || N*C*L > len(xData) || N*OC*outL > len(outData) {
+		return false
+	}
+	if biasData != nil && len(biasData) < OC {
+		return false
+	}
+
+	// 并行阈值与 conv2d 的 float32 im2col 路径一致；总工作量按每个 (n,g) 估算，
+	// 实际 worker 数还受 ocPerGroup 行数限制。
+	kc := activeConvConfig
+	maxWorkers := 1
+	work := ocPerGroup * outL * colSize
+	if work > 500_000 && (kc == nil || kc.UseParallelConv) {
+		cfg := kc
+		if cfg == nil {
+			cfg = DefaultKernelConfig()
+		}
+		maxWorkers = cfg.Workers()
+	}
+
+	// 1x1、stride=1、无 pad、outL==L：每个 (n,g) 的输入切片本身就是
+	// [icPerGroup, L] 的 col 矩阵，直接作为 GEMM 的 B，避免复制。
+	if K == 1 && stride == 1 && padLeft == 0 && padRight == 0 && outL == L {
+		for n := 0; n < N; n++ {
+			for g := 0; g < group; g++ {
+				xSlice := xData[n*C*L+g*icPerGroup*L : n*C*L+(g+1)*icPerGroup*L]
+				wSlice := wData[g*ocPerGroup*colSize : (g+1)*ocPerGroup*colSize]
+				oOff := (n*OC + g*ocPerGroup) * outL
+				oSlice := outData[oOff : oOff+ocPerGroup*outL]
+				var bSlice []float32
+				if biasData != nil {
+					bSlice = biasData[g*ocPerGroup : (g+1)*ocPerGroup]
+				}
+				conv1dGemmF32(wSlice, xSlice, oSlice, bSlice, ocPerGroup, outL, colSize, maxWorkers)
+			}
+		}
+		return true
+	}
+
+	// 一般情况：每个 (n,g) 构建一次 [colSize, outL] 的 col 矩阵。
+	col := getFloat32Scratch(colSize * outL)
+	defer putFloat32Scratch(col)
+	for n := 0; n < N; n++ {
+		for g := 0; g < group; g++ {
+			im2col1dF32(xData, col, n, g, C, L, icPerGroup, K, outL, stride, dilation, padLeft)
+			wSlice := wData[g*ocPerGroup*colSize : (g+1)*ocPerGroup*colSize]
+			oOff := (n*OC + g*ocPerGroup) * outL
+			oSlice := outData[oOff : oOff+ocPerGroup*outL]
+			var bSlice []float32
+			if biasData != nil {
+				bSlice = biasData[g*ocPerGroup : (g+1)*ocPerGroup]
+			}
+			conv1dGemmF32(wSlice, col, oSlice, bSlice, ocPerGroup, outL, colSize, maxWorkers)
+		}
+	}
+	return true
+}
+
+// im2col1dF32 为 1-D 卷积构建 col 矩阵 [icPerGroup*K, outL]（float32）。
+// 行顺序为 ic*K+k，与权重 [OC, icPerGroup, K] 的行内布局一致。
+// 对每个 (ic,k) 预计算合法输出区间 [lo,hi)：区间外填 0，区间内按 stride
+// 读取 x；负 pad 时 lo 可能大于 0（跳过左侧裁剪），pad 使窗口越界时补 0。
+func im2col1dF32(
+	xData, col []float32,
+	n, g, C, L, icPerGroup, K, outL, stride, dilation, padLeft int,
+) {
+	base := n*C*L + g*icPerGroup*L
+	row := 0
+	for ic := 0; ic < icPerGroup; ic++ {
+		xRow := xData[base+ic*L : base+(ic+1)*L]
+		for k := 0; k < K; k++ {
+			off := k*dilation - padLeft // inPos = outPos*stride + off
+			lo := 0
+			if off < 0 {
+				lo = (-off + stride - 1) / stride
+			}
+			if lo > outL {
+				lo = outL
+			}
+			hi := 0
+			if off <= L-1 {
+				hi = (L-1-off)/stride + 1
+				if hi > outL {
+					hi = outL
+				}
+			}
+			if hi < lo {
+				hi = lo
+			}
+			dst := col[row*outL : (row+1)*outL]
+			clear(dst[:lo])
+			// 注意：窗口整体在输入之外时 lo 可能被 clamp 到 outL（lo==hi），
+			// 此时 lo+off 可能为负；必须跳过 copy，否则空区间也会因负下标 panic。
+			if lo < hi {
+				if stride == 1 {
+					src := lo + off
+					copy(dst[lo:hi], xRow[src:src+(hi-lo)])
+				} else {
+					src := lo*stride + off
+					for p := lo; p < hi; p++ {
+						dst[p] = xRow[src]
+						src += stride
+					}
+				}
+			}
+			clear(dst[hi:])
+			row++
+		}
+	}
+}
+
+// conv1dGemmF32 计算 C[M,N] = W[M,K] * B[K,N]（bias 非 nil 时再逐行加 bias）。
+// M 为输出通道组大小；大 M 按 4 行对齐分块并行，每个 worker 写 C 的独立行区间。
+// 实际 GEMM 走 convGemmF32 / convGemmF32WithBias，因此 UseSIMD、UseTiledGEMM
+// 与 GOMAXPROCS/UseParallelConv 的策略与 conv2d 保持一致。
+func conv1dGemmF32(W, B, C, bias []float32, M, N, K, maxWorkers int) {
+	if M <= 0 || N <= 0 || K <= 0 {
+		return
+	}
+	if maxWorkers <= 1 || M < 8 {
+		if bias != nil {
+			convGemmF32WithBias(W, B, C, M, N, K, bias)
+		} else {
+			convGemmF32(W, B, C, M, N, K)
+		}
+		return
+	}
+	nWorkers := min(maxWorkers, (M+3)/4)
+	chunk := ((M+nWorkers-1)/nWorkers + 3) &^ 3
+	var wg sync.WaitGroup
+	for w := 0; w < nWorkers; w++ {
+		start := w * chunk
+		if start >= M {
+			break
+		}
+		end := min(start+chunk, M)
+		wg.Add(1)
+		go func(start, end int) {
+			defer wg.Done()
+			if bias != nil {
+				convGemmF32WithBias(W[start*K:], B, C[start*N:], end-start, N, K, bias[start:])
+			} else {
+				convGemmF32(W[start*K:], B, C[start*N:], end-start, N, K)
+			}
+		}(start, end)
+	}
+	wg.Wait()
 }
 
 func conv2d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *ir.Node) (*tensor.Dense[T], error) {
