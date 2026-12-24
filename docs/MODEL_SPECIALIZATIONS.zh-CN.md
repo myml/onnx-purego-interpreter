@@ -21,6 +21,7 @@
 - **语义/精度影响**：无数值影响；与优化前 Go 输出 bit-identical；maxAbs 仍 3.69921e-6 / 7.74162e-8 / 7.31088e-8。若自定义观察者依赖 `AllocBytes` 且实现了 `WantsAllocStats()` 返回 false，则其 `AllocBytes` 为 0（显式 opt-out 的预期行为）；Profiler.Enable 后仍正常记录 AllocBytes。
 - **证据**：N150 profile 中 `getAllocBytes/ReadMemStats` 由约 0.25s/3 次 TTS（1.87% profile）降为 0；N150 第十四阶段预览 TTS `。` 0.317s、v00 1.257s（RTF≈1.23）、流式 1.379s；ASR 0.825/5.550/18.266s；SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d`。本机 `tts-e2e` 419.0ms、短句 120.9–128.8ms。
 - **修正**：此前“B 方案已到上限”为第十三阶段结论；本轮发现并修复该观察者开销后，B 仍有空间，后续以新 profile 为准；仍不做 INT8/量化/汇编（用户选 B）。
+- **未保留的后续候选 A/B**：尝试 LeakyRelu copy 按 16Ki 阈值并行、同形 binary 并行阈值 64Ki→16Ki；本机 ABBA 宿主波动大，v00 无明确收益、短句改善不稳定，已全部回滚（无代码）；N150 未测。新 profile 仍显示 `simdBinarySameShapeF32` 约 3%、`opLeakyRelu` 约 1.1%、memclr/分配/GC 约 3–4%、主线程串行约 0.21s/次；继续只在小收益范围。
 
 ## 一、通用运行时的目标负载调参（触发条件通用）
 

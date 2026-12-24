@@ -11,6 +11,7 @@
 - **验证**：默认+SIMD 全量测试 exit 0（STT 26.38s / 10.00s）；`go vet ./...`、`go build ./...`、`git diff --check` 通过；`tts-e2e` v00 419.0ms、harness 390–420ms、短句 120.9–128.8ms；与优化前 Go 输出 **bit-identical**、ORT maxAbs 仍 3.69921e-6。N150 新 profile 中 `getAllocBytes/ReadMemStats` 为 0。
 - **N150 第十四阶段预览（新二进制，已停止，未切生产）**：SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d`；TTS `。` 0.317s、v00 1.257s（RTF≈1.23，仍约 1.2x 实时）、流式 1.379s；ASR 0.825/5.550/18.266s；文本全匹配、FAILURES 0、峰值 RSS 3.361GB；上一版 `4eee82f6…`：TTS 0.424/1.317/1.446s、ASR 0.903/5.823/19.298s。预览停止、生产 10300/7860/三服务/settings 未变；TTS no-go、ASR 当前 no-go 切生产维持。
 - **修正**：此前“B 方案已到上限”为第十三阶段结论；本轮在 N150 profile 发现观察者热路径开销并落地，B 仍有挖掘空间，后续以新 profile 为准。
+- **未保留候选**：LeakyRelu copy 并行、同形 binary 并行阈值 64Ki→16Ki；本机 ABBA 波动大、无明确收益，已回滚；N150 未测。新 N150 profile 剩余候选：`simdBinarySameShapeF32` 约 3%、`opLeakyRelu` 约 1.1%、memclr/分配/GC 约 3–4%、主线程串行约 0.21s/次；继续属小收益。
 
 
 ## 2026-12-24（第十三阶段收尾：B 扩展失败实验已回滚；无新代码/新二进制；B 方案到上限）
