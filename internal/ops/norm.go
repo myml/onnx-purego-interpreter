@@ -168,6 +168,43 @@ func opLayerNormalization(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tenso
 			outs[2] = invStd
 		}
 		return outs, nil
+	case *tensor.Dense[float64]:
+		ndim := x.Shape().NDim()
+		if axis < 0 {
+			axis += ndim
+		}
+		if axis < 0 || axis >= ndim {
+			return nil, fmt.Errorf("LayerNormalization: axis=%d out of range for rank %d", axis, ndim)
+		}
+		scale := inputs[1].(*tensor.Dense[float64])
+		var bias *tensor.Dense[float64]
+		if len(inputs) > 2 && inputs[2] != nil {
+			bias = inputs[2].(*tensor.Dense[float64])
+		}
+		innerSize := 1
+		for d := axis; d < ndim; d++ {
+			innerSize *= x.Shape()[d]
+		}
+		if scale.Len() != innerSize {
+			return nil, fmt.Errorf("LayerNormalization: scale has %d elements, want %d for shape %v axis %d", scale.Len(), innerSize, x.Shape(), axis)
+		}
+		if bias != nil && bias.Len() != innerSize {
+			return nil, fmt.Errorf("LayerNormalization: bias has %d elements, want %d for shape %v axis %d", bias.Len(), innerSize, x.Shape(), axis)
+		}
+		if !wantStats {
+			return []tensor.Tensor{layerNormF64(x, scale, bias, axis, epsilon)}, nil
+		}
+		// stash_type 默认 1（FLOAT）：Mean/InvStdDev 以 float32 输出，即使 X 为 float64。
+		y, mean, invStd := layerNormF64Stats(x, scale, bias, axis, epsilon, true)
+		outs := make([]tensor.Tensor, nOut)
+		outs[0] = y
+		if nOut > 1 {
+			outs[1] = mean
+		}
+		if nOut > 2 {
+			outs[2] = invStd
+		}
+		return outs, nil
 	default:
 		return nil, fmt.Errorf("LayerNormalization: unsupported type %T", inputs[0])
 	}
@@ -183,6 +220,24 @@ func layerNormF32(x, scale, bias *tensor.Dense[float32], axis int, epsilon float
 // Mean 与 InvStdDev：形状与 X 同秩、axis 及之后的维度置 1；dtype 为 FLOAT（stash_type=1）。
 // 该语义自 opset 17 引入；调用方负责版本/属性校验。计算顺序与原有实现一致。
 func layerNormF32Stats(x, scale, bias *tensor.Dense[float32], axis int, epsilon float64, wantStats bool) (*tensor.Dense[float32], *tensor.Dense[float32], *tensor.Dense[float32]) {
+	return layerNormCore[float32](x, scale, bias, axis, epsilon, wantStats)
+}
+
+// layerNormF64 只计算 float64 的 Y。
+func layerNormF64(x, scale, bias *tensor.Dense[float64], axis int, epsilon float64) *tensor.Dense[float64] {
+	y, _, _ := layerNormCore[float64](x, scale, bias, axis, epsilon, false)
+	return y
+}
+
+// layerNormF64Stats 计算 float64 的 Y 与 Mean/InvStdDev；stash_type=1 时 Mean/InvStdDev
+// 仍为 float32（ONNX U 类型仅允许 float/bf16），计算本身使用 float64 精度。
+func layerNormF64Stats(x, scale, bias *tensor.Dense[float64], axis int, epsilon float64, wantStats bool) (*tensor.Dense[float64], *tensor.Dense[float32], *tensor.Dense[float32]) {
+	return layerNormCore[float64](x, scale, bias, axis, epsilon, wantStats)
+}
+
+// layerNormCore 是 LayerNormalization 的通用实现：按 X 的 dtype 输出 Y，
+// Mean/InvStdDev 始终为 float32（当前仅支持 stash_type=1）；中间统计使用 float64 精度。
+func layerNormCore[T tensor.Numeric](x, scale, bias *tensor.Dense[T], axis int, epsilon float64, wantStats bool) (*tensor.Dense[T], *tensor.Dense[float32], *tensor.Dense[float32]) {
 	shape := x.Shape()
 	ndim := shape.NDim()
 	if axis < 0 {
@@ -203,9 +258,9 @@ func layerNormF32Stats(x, scale, bias *tensor.Dense[float32], axis int, epsilon 
 	}
 
 	xData := x.Data()
-	out := make([]float32, len(xData))
+	out := make([]T, len(xData))
 	scaleData := scale.Data()
-	var biasData []float32
+	var biasData []T
 	if bias != nil {
 		biasData = bias.Data()
 	}
@@ -244,7 +299,7 @@ func layerNormF32Stats(x, scale, bias *tensor.Dense[float32], axis int, epsilon 
 			if biasData != nil {
 				v += float64(biasData[i])
 			}
-			oSlice[i] = float32(v)
+			oSlice[i] = T(v)
 		}
 	}
 
@@ -257,7 +312,7 @@ func layerNormF32Stats(x, scale, bias *tensor.Dense[float32], axis int, epsilon 
 		mean = tensor.NewDense[float32](statsShape.Clone(), meanData)
 		invStd = tensor.NewDense[float32](statsShape, invStdData)
 	}
-	return tensor.NewDense[float32](shape.Clone(), out), mean, invStd
+	return tensor.NewDense[T](shape.Clone(), out), mean, invStd
 }
 
 // InstanceNormalization: Y = scale * (X - mean) / sqrt(var + epsilon) + bias

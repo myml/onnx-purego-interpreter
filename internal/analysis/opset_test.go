@@ -396,6 +396,7 @@ func TestUsageConflicts(t *testing.T) {
 		base("Slice", 9, map[string]ir.AttrValue{"starts": testInts(0), "ends": testInts(1)}, "x"),
 		base("Split", 11, map[string]ir.AttrValue{"split": testInts(2, 2)}, "x"),
 		base("Split", 13, nil, "x", "split"),
+		{name: "Split18_num_outputs", op: "Split", version: 18, attrs: map[string]ir.AttrValue{"num_outputs": testInt(2)}, inputs: []string{"x"}, nOut: 2},
 		base("Resize", 10, nil, "x", "scales"),
 		base("Reshape", 14, map[string]ir.AttrValue{"allowzero": testInt(0)}, "x", "shape"),
 		base("Clip", 10, map[string]ir.AttrValue{"min": testInt(0)}, "x"),
@@ -412,6 +413,7 @@ func TestUsageConflicts(t *testing.T) {
 		{name: "Resize18_axes_attr", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"axes": testInts(2, 3)}, inputs: []string{"x", "", "scales", "sizes"}, nOut: 1},
 		{name: "Resize18_antialias_linear", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"mode": testString("linear"), "antialias": testInt(1)}, inputs: []string{"x", "", "scales"}, nOut: 1},
 		{name: "Resize18_keep_aspect_not_larger", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"keep_aspect_ratio_policy": testString("not_larger")}, inputs: []string{"x", "", "sizes"}, nOut: 1},
+		{name: "Resize18_exclude_outside", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"exclude_outside": testInt(1)}, inputs: []string{"x", "", "scales"}, nOut: 1},
 
 		// 属性/输入迁移矛盾：error。
 		{name: "ReduceMax18_axes_attr", op: "ReduceMax", version: 18, attrs: map[string]ir.AttrValue{"axes": testInts(1)}, inputs: []string{"x"}, nOut: 1, wantErr: "opset/usage-conflict"},
@@ -428,6 +430,8 @@ func TestUsageConflicts(t *testing.T) {
 		{name: "Slice9_starts_input", op: "Slice", version: 9, inputs: []string{"x", "starts", "ends"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Split18_split_attr", op: "Split", version: 18, attrs: map[string]ir.AttrValue{"split": testInts(2, 2)}, inputs: []string{"x"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Split18_split_and_num_outputs", op: "Split", version: 18, attrs: map[string]ir.AttrValue{"num_outputs": testInt(2)}, inputs: []string{"x", "split"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "Split18_num_outputs_mismatch", op: "Split", version: 18, attrs: map[string]ir.AttrValue{"num_outputs": testInt(3)}, inputs: []string{"x"}, nOut: 2, wantErr: "opset/usage-conflict"},
+		{name: "Split18_num_outputs_zero", op: "Split", version: 18, attrs: map[string]ir.AttrValue{"num_outputs": testInt(0)}, inputs: []string{"x"}, nOut: 2, wantErr: "opset/usage-conflict"},
 		{name: "Split17_num_outputs", op: "Split", version: 17, attrs: map[string]ir.AttrValue{"num_outputs": testInt(2)}, inputs: []string{"x"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Split11_split_input", op: "Split", version: 11, inputs: []string{"x", "split"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Resize10_coord_attr", op: "Resize", version: 10, attrs: map[string]ir.AttrValue{"coordinate_transformation_mode": testString("half_pixel")}, inputs: []string{"x", "scales"}, nOut: 1, wantErr: "opset/usage-conflict"},
@@ -441,7 +445,6 @@ func TestUsageConflicts(t *testing.T) {
 
 		// 合法但当前实现未覆盖/运行时会显式报错的组合：warning（不是 error）。
 		{name: "Resize18_nearest_antialias", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"mode": testString("nearest"), "antialias": testInt(1)}, inputs: []string{"x", "", "scales"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
-		{name: "Resize18_exclude_outside", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"exclude_outside": testInt(1)}, inputs: []string{"x", "", "scales"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
 		{name: "Softmax11_default_axis", op: "Softmax", version: 11, inputs: []string{"x"}, nOut: 1, wantWarn: "opset/legacy-softmax-default"},
 	}
 

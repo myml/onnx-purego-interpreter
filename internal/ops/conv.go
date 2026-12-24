@@ -112,6 +112,17 @@ func opFusedConv(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 	epilogueF32 := func(data []float32, fn func(v float32) float32) {
 		epilogueF32With(cheapParallelMin, data, fn)
 	}
+	// SIMD epilogue 用の worker 数。0 は SIMD 不使用（UseSIMD=false / 非 SIMD
+	// ビルド）を意味し、呼び出し側は既存の epilogueF32 にフォールバックする。
+	simdEpilogueWorkers := func(minLen int, data []float32) int {
+		if activeConvConfig == nil || !activeConvConfig.SIMDEnabled() {
+			return 0
+		}
+		if len(data) >= minLen && (activeConvConfig == nil || activeConvConfig.UseParallelConv) {
+			return activeConvConfig.Workers()
+		}
+		return 1
+	}
 	// 重量(exp 等)系: 計算律速のため小さめの閾値で並列化
 	epilogueF32Heavy := func(data []float32, fn func(v float32) float32) {
 		epilogueF32With(elementwiseParallelMin, data, fn)
@@ -121,12 +132,17 @@ func opFusedConv(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 	case "relu":
 		switch t := results[0].(type) {
 		case *tensor.Dense[float32]:
-			epilogueF32(t.Data(), func(v float32) float32 {
-				if v < 0 {
-					return 0
-				}
-				return v
-			})
+			data := t.Data()
+			if w := simdEpilogueWorkers(cheapParallelMin, data); w > 0 && simdReluInplaceF32(data, w) {
+				// SIMD 已原地完成
+			} else {
+				epilogueF32(data, func(v float32) float32 {
+					if v < 0 {
+						return 0
+					}
+					return v
+				})
+			}
 		case *tensor.Dense[float64]:
 			data := t.Data()
 			for i, v := range data {
@@ -140,15 +156,20 @@ func opFusedConv(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 		clipMax := node.GetAttrFloat("clip_max", 6) // ReLU6 default
 		switch t := results[0].(type) {
 		case *tensor.Dense[float32]:
-			epilogueF32(t.Data(), func(v float32) float32 {
-				if v < clipMin {
-					return clipMin
-				}
-				if v > clipMax {
-					return clipMax
-				}
-				return v
-			})
+			data := t.Data()
+			if w := simdEpilogueWorkers(cheapParallelMin, data); w > 0 && simdClipInplaceF32(data, clipMin, clipMax, w) {
+				// SIMD 已原地完成
+			} else {
+				epilogueF32(data, func(v float32) float32 {
+					if v < clipMin {
+						return clipMin
+					}
+					if v > clipMax {
+						return clipMax
+					}
+					return v
+				})
+			}
 		}
 	case "silu":
 		// SiLU (Swish): x * sigmoid(x) = x / (1 + exp(-x))
@@ -181,12 +202,17 @@ func opFusedConv(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 		alpha := node.GetAttrFloat("leakyrelu_alpha", 0.01)
 		switch t := results[0].(type) {
 		case *tensor.Dense[float32]:
-			epilogueF32(t.Data(), func(v float32) float32 {
-				if v < 0 {
-					return v * alpha
-				}
-				return v
-			})
+			data := t.Data()
+			if w := simdEpilogueWorkers(cheapParallelMin, data); w > 0 && simdLeakyReluInplaceF32(data, alpha, w) {
+				// SIMD 已原地完成
+			} else {
+				epilogueF32(data, func(v float32) float32 {
+					if v < 0 {
+						return v * alpha
+					}
+					return v
+				})
+			}
 		case *tensor.Dense[float64]:
 			data := t.Data()
 			a64 := float64(alpha)
@@ -201,9 +227,14 @@ func opFusedConv(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 	if postScale != 1 || postBias != 0 {
 		switch t := results[0].(type) {
 		case *tensor.Dense[float32]:
-			epilogueF32(t.Data(), func(v float32) float32 {
-				return v*postScale + postBias
-			})
+			data := t.Data()
+			if w := simdEpilogueWorkers(cheapParallelMin, data); w > 0 && simdAffineInplaceF32(data, postScale, postBias, w) {
+				// SIMD 已原地完成
+			} else {
+				epilogueF32(data, func(v float32) float32 {
+					return v*postScale + postBias
+				})
+			}
 		case *tensor.Dense[float64]:
 			data := t.Data()
 			s, b := float64(postScale), float64(postBias)

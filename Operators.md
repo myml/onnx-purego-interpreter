@@ -135,7 +135,7 @@
 | Dropout | ✅ | ✅ | f32 f64 i32 i64 u8 | 推理时直通 |
 | GroupNormalization | ✅ | ✅ | f32 | num_groups / num_channels 缩放 |
 | InstanceNormalization | ✅ | ✅ | f32 f64 | |
-| LayerNormalization | ✅ | ✅ | f32 | opset 17；支持多输出 `Mean` / `InvStdDev`；`stash_type` 仅支持 1（非 1 明确报错）；f16 / f64 待后续补齐 |
+| LayerNormalization | ✅ | ✅ | f32 f64 | opset 17；支持多输出 `Mean` / `InvStdDev`；f64 输入已支持（单/多输出；`Mean` / `InvStdDev` 的 `stash_type=1` 输出为 float32；`stash_type!=1` 多输出仍报错）；f16 待后续补齐 |
 | LRN | ✅ | ✅ | f32 | |
 | RMSNormalization | ✅ | ✅ | f32 | SimplifiedLayerNormalization 别名 |
 | LpNormalization | ✅ | | f32 | L1 / L2 |
@@ -151,7 +151,7 @@
 | Flatten | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | axis 属性 |
 | Reshape | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 零拷贝视图，支持 0 / -1；支持 `allowzero`（opset 14+：`allowzero=1` 时 0 为显式零维；0 与 -1 同用时保留 -1 为未知维；旧版本忽略） |
 | SpaceToDepth | ✅ | ✅ | f32 | |
-| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 同时支持属性与输入两种形式；opset 18 `num_outputs` 已支持；`split` 输入校验与 `num_outputs` 互斥已补齐（`num_outputs > axis size` 等边界仍待补齐） |
+| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 同时支持属性与输入两种形式；opset 18 `num_outputs` 与 `split` 输入互斥校验已支持；`num_outputs > axis size` 按 ONNX reference 处理（末尾 0 块；v17 旧路径不变），并增加 analysis `inferSplit` 输出形状校验 |
 | Squeeze | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | opset < 13 / ≥ 13 |
 | Tile | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
 | Transpose | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
@@ -189,7 +189,7 @@
 | LessOrEqual | ✅ | ✅ | f32 f64 i32 i64 u8 | 输出：bool(u8) |
 | Not | ✅ | ✅ | bool(u8) | |
 | Or | ✅ | ✅ | bool(u8) | |
-| Where | ✅ | ✅ | cond: u8 / data: f32 f64 i32 i64 u8 i8 | |
+| Where | ✅ | ✅ | cond: u8 / data: f32 f64 i32 i64 u8 i8 | 标量/广播快速路径（里程表增量索引，替代逐元素 3 次 `BroadcastIndex`）；语义不变 |
 | Xor | ✅ | | bool(u8) | |
 
 ## 归约
@@ -248,7 +248,7 @@
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | GridSample | ✅ | ✅ | f32 | bilinear / nearest，align_corners |
-| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、非 4D 可分离插值、v10/11/17/18 版本边界与未支持模式显式报错已支持；`exclude_outside` / `tf_crop_and_resize` / `half_pixel_symmetric` 等仍待补齐（analysis 保留 warning） |
+| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、`exclude_outside=1`（v11+，v10 忽略；与 axes / antialias / keep_aspect_ratio_policy / coordinate modes 组合，数值对齐 ORT）、非 4D 可分离插值、v10/11/17/18 版本边界与未支持模式显式报错已支持；`tf_crop_and_resize` / `half_pixel_symmetric` / nearest tie 规则等仍待补齐（analysis 保留 warning） |
 | AffineGrid | ❌ | | | |
 | ImageDecoder | ❌ | | | |
 
@@ -294,7 +294,7 @@
 | QLinearMatMul | ✅ | | u8→f32→u8 | 反量化 → 矩阵乘 → 量化 |
 | DynamicQuantizeLinear | ✅ | | 输入：f32 → u8, f32, u8 | 自动计算 min / max |
 | ConvInteger | ❌ | | | |
-| MatMulInteger | ✅ | | u8 i8 → i32 | **部分支持**：A 为 N-D、B 为 2-D，A/B 同为 u8 或同为 i8；零点（`a_zero_point` / `b_zero_point`）仅支持标量 u8/i8；N-D B 广播与逐通道零点尚未完整支持（待后续补齐）；已覆盖 SenseVoice INT8 所需形式 |
+| MatMulInteger | ✅ | | u8 i8 → i32 | **部分支持**：A 为 N-D、B 为 2-D，A/B 同为 u8 或同为 i8；零点（`a_zero_point` / `b_zero_point`）仅支持标量 u8/i8；N-D B 广播与逐通道零点尚未完整支持（待后续补齐）；已覆盖 SenseVoice INT8 所需形式；快速路径：int32 累加、去掉逐元素减 bZP、4 行共享 B、4 路展开、按 4 行任务组并行（KernelConfig 尊重 `UseParallelOps` / `MaxThreads`） |
 
 ## 检查
 

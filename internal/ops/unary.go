@@ -9,8 +9,12 @@ import (
 )
 
 func clampF32(v, lo, hi float32) float32 {
-	if v < lo { return lo }
-	if v > hi { return hi }
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
 	return v
 }
 
@@ -187,15 +191,25 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		case *tensor.Dense[float32]:
 			copy(data, s.Data())
 		case *tensor.Dense[float64]:
-			for i, v := range s.Data() { data[i] = float32(v) }
+			for i, v := range s.Data() {
+				data[i] = float32(v)
+			}
 		case *tensor.Dense[int32]:
-			for i, v := range s.Data() { data[i] = float32(v) }
+			for i, v := range s.Data() {
+				data[i] = float32(v)
+			}
 		case *tensor.Dense[int64]:
-			for i, v := range s.Data() { data[i] = float32(v) }
+			for i, v := range s.Data() {
+				data[i] = float32(v)
+			}
 		case *tensor.Dense[uint8]:
-			for i, v := range s.Data() { data[i] = float32(v) }
+			for i, v := range s.Data() {
+				data[i] = float32(v)
+			}
 		case *tensor.Dense[int8]:
-			for i, v := range s.Data() { data[i] = float32(v) }
+			for i, v := range s.Data() {
+				data[i] = float32(v)
+			}
 		default:
 			return nil, fmt.Errorf("Cast: unsupported source type %T", src)
 		}
@@ -205,25 +219,37 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		switch s := src.(type) {
 		case *tensor.Dense[float32]:
 			for i, v := range s.Data() {
-				if saturate { v = clampF32(v, 0, 255) }
+				if saturate {
+					v = clampF32(v, 0, 255)
+				}
 				data[i] = uint8(v)
 			}
 		case *tensor.Dense[float64]:
 			for i, v := range s.Data() {
 				if saturate {
-					if v < 0 { v = 0 }
-					if v > 255 { v = 255 }
+					if v < 0 {
+						v = 0
+					}
+					if v > 255 {
+						v = 255
+					}
 				}
 				data[i] = uint8(v)
 			}
 		case *tensor.Dense[int32]:
-			for i, v := range s.Data() { data[i] = uint8(v) }
+			for i, v := range s.Data() {
+				data[i] = uint8(v)
+			}
 		case *tensor.Dense[int64]:
-			for i, v := range s.Data() { data[i] = uint8(v) }
+			for i, v := range s.Data() {
+				data[i] = uint8(v)
+			}
 		case *tensor.Dense[uint8]:
 			copy(data, s.Data())
 		case *tensor.Dense[int8]:
-			for i, v := range s.Data() { data[i] = uint8(v) }
+			for i, v := range s.Data() {
+				data[i] = uint8(v)
+			}
 		default:
 			return nil, fmt.Errorf("Cast: unsupported source type %T", src)
 		}
@@ -233,23 +259,35 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		switch s := src.(type) {
 		case *tensor.Dense[float32]:
 			for i, v := range s.Data() {
-				if saturate { v = clampF32(v, -128, 127) }
+				if saturate {
+					v = clampF32(v, -128, 127)
+				}
 				data[i] = int8(v)
 			}
 		case *tensor.Dense[float64]:
 			for i, v := range s.Data() {
 				if saturate {
-					if v < -128 { v = -128 }
-					if v > 127 { v = 127 }
+					if v < -128 {
+						v = -128
+					}
+					if v > 127 {
+						v = 127
+					}
 				}
 				data[i] = int8(v)
 			}
 		case *tensor.Dense[int32]:
-			for i, v := range s.Data() { data[i] = int8(v) }
+			for i, v := range s.Data() {
+				data[i] = int8(v)
+			}
 		case *tensor.Dense[int64]:
-			for i, v := range s.Data() { data[i] = int8(v) }
+			for i, v := range s.Data() {
+				data[i] = int8(v)
+			}
 		case *tensor.Dense[uint8]:
-			for i, v := range s.Data() { data[i] = int8(v) }
+			for i, v := range s.Data() {
+				data[i] = int8(v)
+			}
 		case *tensor.Dense[int8]:
 			copy(data, s.Data())
 		default:
@@ -261,22 +299,32 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		switch s := src.(type) {
 		case *tensor.Dense[float32]:
 			for i, v := range s.Data() {
-				if saturate { v = clampF32(v, -2147483648, 2147483647) }
+				if saturate {
+					v = clampF32(v, -2147483648, 2147483647)
+				}
 				data[i] = int32(v)
 			}
 		case *tensor.Dense[float64]:
 			for i, v := range s.Data() {
-				if saturate { v = float64(clampF32(float32(v), -2147483648, 2147483647)) }
+				if saturate {
+					v = float64(clampF32(float32(v), -2147483648, 2147483647))
+				}
 				data[i] = int32(v)
 			}
 		case *tensor.Dense[int32]:
 			copy(data, s.Data())
 		case *tensor.Dense[int64]:
-			for i, v := range s.Data() { data[i] = int32(v) }
+			for i, v := range s.Data() {
+				data[i] = int32(v)
+			}
 		case *tensor.Dense[int8]:
-			for i, v := range s.Data() { data[i] = int32(v) }
+			for i, v := range s.Data() {
+				data[i] = int32(v)
+			}
 		case *tensor.Dense[uint8]:
-			for i, v := range s.Data() { data[i] = int32(v) }
+			for i, v := range s.Data() {
+				data[i] = int32(v)
+			}
 		default:
 			return nil, fmt.Errorf("Cast: unsupported source type %T", src)
 		}
@@ -285,17 +333,27 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		data := make([]int64, srcLen)
 		switch s := src.(type) {
 		case *tensor.Dense[float32]:
-			for i, v := range s.Data() { data[i] = int64(v) }
+			for i, v := range s.Data() {
+				data[i] = int64(v)
+			}
 		case *tensor.Dense[float64]:
-			for i, v := range s.Data() { data[i] = int64(v) }
+			for i, v := range s.Data() {
+				data[i] = int64(v)
+			}
 		case *tensor.Dense[int32]:
-			for i, v := range s.Data() { data[i] = int64(v) }
+			for i, v := range s.Data() {
+				data[i] = int64(v)
+			}
 		case *tensor.Dense[int64]:
 			copy(data, s.Data())
 		case *tensor.Dense[int8]:
-			for i, v := range s.Data() { data[i] = int64(v) }
+			for i, v := range s.Data() {
+				data[i] = int64(v)
+			}
 		case *tensor.Dense[uint8]:
-			for i, v := range s.Data() { data[i] = int64(v) }
+			for i, v := range s.Data() {
+				data[i] = int64(v)
+			}
 		default:
 			return nil, fmt.Errorf("Cast: unsupported source type %T", src)
 		}
@@ -304,15 +362,35 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		data := make([]uint8, srcLen)
 		switch s := src.(type) {
 		case *tensor.Dense[float32]:
-			for i, v := range s.Data() { if v != 0 { data[i] = 1 } }
+			for i, v := range s.Data() {
+				if v != 0 {
+					data[i] = 1
+				}
+			}
 		case *tensor.Dense[int64]:
-			for i, v := range s.Data() { if v != 0 { data[i] = 1 } }
+			for i, v := range s.Data() {
+				if v != 0 {
+					data[i] = 1
+				}
+			}
 		case *tensor.Dense[int8]:
-			for i, v := range s.Data() { if v != 0 { data[i] = 1 } }
+			for i, v := range s.Data() {
+				if v != 0 {
+					data[i] = 1
+				}
+			}
 		case *tensor.Dense[int32]:
-			for i, v := range s.Data() { if v != 0 { data[i] = 1 } }
+			for i, v := range s.Data() {
+				if v != 0 {
+					data[i] = 1
+				}
+			}
 		case *tensor.Dense[float64]:
-			for i, v := range s.Data() { if v != 0 { data[i] = 1 } }
+			for i, v := range s.Data() {
+				if v != 0 {
+					data[i] = 1
+				}
+			}
 		case *tensor.Dense[uint8]:
 			// bool 在运行时用 uint8 表示；非 0 一律归一化为 1。
 			for i, v := range s.Data() {
@@ -328,17 +406,27 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		data := make([]float64, srcLen)
 		switch s := src.(type) {
 		case *tensor.Dense[float32]:
-			for i, v := range s.Data() { data[i] = float64(v) }
+			for i, v := range s.Data() {
+				data[i] = float64(v)
+			}
 		case *tensor.Dense[float64]:
 			copy(data, s.Data())
 		case *tensor.Dense[int64]:
-			for i, v := range s.Data() { data[i] = float64(v) }
+			for i, v := range s.Data() {
+				data[i] = float64(v)
+			}
 		case *tensor.Dense[int32]:
-			for i, v := range s.Data() { data[i] = float64(v) }
+			for i, v := range s.Data() {
+				data[i] = float64(v)
+			}
 		case *tensor.Dense[int8]:
-			for i, v := range s.Data() { data[i] = float64(v) }
+			for i, v := range s.Data() {
+				data[i] = float64(v)
+			}
 		case *tensor.Dense[uint8]:
-			for i, v := range s.Data() { data[i] = float64(v) }
+			for i, v := range s.Data() {
+				data[i] = float64(v)
+			}
 		default:
 			return nil, fmt.Errorf("Cast: unsupported source type %T", src)
 		}
@@ -363,7 +451,9 @@ func opEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
 			for i := range ad {
-				if ad[i] == bd[i] { data[i] = 1 }
+				if ad[i] == bd[i] {
+					data[i] = 1
+				}
 			}
 		} else {
 			outStrides := tensor.Strides(outShape)
@@ -372,7 +462,9 @@ func opEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 			for i := 0; i < size; i++ {
 				ai := tensor.BroadcastIndex(i, outShape, at.Shape(), outStrides, aStrides)
 				bi := tensor.BroadcastIndex(i, outShape, bt.Shape(), outStrides, bStrides)
-				if ad[ai] == bd[bi] { data[i] = 1 }
+				if ad[ai] == bd[bi] {
+					data[i] = 1
+				}
 			}
 		}
 	case *tensor.Dense[int64]:
@@ -380,7 +472,9 @@ func opEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
 			for i := range ad {
-				if ad[i] == bd[i] { data[i] = 1 }
+				if ad[i] == bd[i] {
+					data[i] = 1
+				}
 			}
 		}
 	case *tensor.Dense[int32]:
@@ -388,7 +482,9 @@ func opEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
 			for i := range ad {
-				if ad[i] == bd[i] { data[i] = 1 }
+				if ad[i] == bd[i] {
+					data[i] = 1
+				}
 			}
 		} else {
 			outStrides := tensor.Strides(outShape)
@@ -397,7 +493,9 @@ func opEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 			for i := 0; i < size; i++ {
 				ai := tensor.BroadcastIndex(i, outShape, at.Shape(), outStrides, aStrides)
 				bi := tensor.BroadcastIndex(i, outShape, bt.Shape(), outStrides, bStrides)
-				if ad[ai] == bd[bi] { data[i] = 1 }
+				if ad[ai] == bd[bi] {
+					data[i] = 1
+				}
 			}
 		}
 	case *tensor.Dense[uint8]:
@@ -405,7 +503,9 @@ func opEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
 			for i := range ad {
-				if ad[i] == bd[i] { data[i] = 1 }
+				if ad[i] == bd[i] {
+					data[i] = 1
+				}
 			}
 		} else {
 			outStrides := tensor.Strides(outShape)
@@ -414,14 +514,20 @@ func opEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 			for i := 0; i < size; i++ {
 				ai := tensor.BroadcastIndex(i, outShape, at.Shape(), outStrides, aStrides)
 				bi := tensor.BroadcastIndex(i, outShape, bt.Shape(), outStrides, bStrides)
-				if ad[ai] == bd[bi] { data[i] = 1 }
+				if ad[ai] == bd[bi] {
+					data[i] = 1
+				}
 			}
 		}
 	case *tensor.Dense[int8]:
 		bt := b.(*tensor.Dense[int8])
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
-			for i := range ad { if ad[i] == bd[i] { data[i] = 1 } }
+			for i := range ad {
+				if ad[i] == bd[i] {
+					data[i] = 1
+				}
+			}
 		}
 	default:
 		return nil, fmt.Errorf("Equal: unsupported type %T", a)
@@ -457,7 +563,57 @@ func whereDense[T tensor.Numeric](cond *tensor.Dense[uint8], x, y *tensor.Dense[
 	cd, xd, yd := cond.Data(), x.Data(), y.Data()
 	if cond.Shape().Equal(x.Shape()) && x.Shape().Equal(y.Shape()) {
 		for i := range data {
-			if cd[i] != 0 { data[i] = xd[i] } else { data[i] = yd[i] }
+			if cd[i] != 0 {
+				data[i] = xd[i]
+			} else {
+				data[i] = yd[i]
+			}
+		}
+	} else if x.Len() == 1 && y.Shape().Equal(outShape) {
+		// 快速路径 1：x 为标量广播、y 与输出同形（注意力 mask Where 的常见形态）。
+		xv := xd[0]
+		switch {
+		case cond.Shape().Equal(outShape):
+			for i := range data {
+				if cd[i] != 0 {
+					data[i] = xv
+				} else {
+					data[i] = yd[i]
+				}
+			}
+		case cond.Len() == 1:
+			if cd[0] != 0 {
+				for i := range data {
+					data[i] = xv
+				}
+			} else {
+				copy(data, yd)
+			}
+		default:
+			whereBroadcastCond(data, cd, yd, cond.Shape(), outShape, xv, true)
+		}
+	} else if y.Len() == 1 && x.Shape().Equal(outShape) {
+		// 快速路径 2：y 为标量广播、x 与输出同形。
+		yv := yd[0]
+		switch {
+		case cond.Shape().Equal(outShape):
+			for i := range data {
+				if cd[i] != 0 {
+					data[i] = xd[i]
+				} else {
+					data[i] = yv
+				}
+			}
+		case cond.Len() == 1:
+			if cd[0] != 0 {
+				copy(data, xd)
+			} else {
+				for i := range data {
+					data[i] = yv
+				}
+			}
+		default:
+			whereBroadcastCond(data, cd, xd, cond.Shape(), outShape, yv, false)
 		}
 	} else {
 		outStrides := tensor.Strides(outShape)
@@ -468,7 +624,11 @@ func whereDense[T tensor.Numeric](cond *tensor.Dense[uint8], x, y *tensor.Dense[
 			ci := tensor.BroadcastIndex(i, outShape, cond.Shape(), outStrides, cStrides)
 			xi := tensor.BroadcastIndex(i, outShape, x.Shape(), outStrides, xStrides)
 			yi := tensor.BroadcastIndex(i, outShape, y.Shape(), outStrides, yStrides)
-			if cd[ci] != 0 { data[i] = xd[xi] } else { data[i] = yd[yi] }
+			if cd[ci] != 0 {
+				data[i] = xd[xi]
+			} else {
+				data[i] = yd[yi]
+			}
 		}
 	}
 	return []tensor.Tensor{tensor.NewDense[T](outShape, data)}, nil
@@ -506,7 +666,9 @@ func expandDense[T tensor.Numeric](t *tensor.Dense[T], targetShape tensor.Shape)
 	src := t.Data()
 	if t.Len() == 1 {
 		v := src[0]
-		for i := range data { data[i] = v }
+		for i := range data {
+			data[i] = v
+		}
 	} else {
 		outStrides := tensor.Strides(outShape)
 		inStrides := tensor.Strides(t.Shape())
@@ -554,7 +716,6 @@ func opExp(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		return nil, fmt.Errorf("Exp: unsupported type %T", inputs[0])
 	}
 }
-
 
 func opSin(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	switch t := inputs[0].(type) {
@@ -628,25 +789,41 @@ func opGreaterOrEqual(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, e
 		bt := b.(*tensor.Dense[int64])
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
-			for i := range ad { if ad[i] >= bd[i] { data[i] = 1 } }
+			for i := range ad {
+				if ad[i] >= bd[i] {
+					data[i] = 1
+				}
+			}
 		}
 	case *tensor.Dense[float64]:
 		bt := b.(*tensor.Dense[float64])
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
-			for i := range ad { if ad[i] >= bd[i] { data[i] = 1 } }
+			for i := range ad {
+				if ad[i] >= bd[i] {
+					data[i] = 1
+				}
+			}
 		}
 	case *tensor.Dense[int32]:
 		bt := b.(*tensor.Dense[int32])
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
-			for i := range ad { if ad[i] >= bd[i] { data[i] = 1 } }
+			for i := range ad {
+				if ad[i] >= bd[i] {
+					data[i] = 1
+				}
+			}
 		}
 	case *tensor.Dense[uint8]:
 		bt := b.(*tensor.Dense[uint8])
 		ad, bd := at.Data(), bt.Data()
 		if at.Shape().Equal(bt.Shape()) {
-			for i := range ad { if ad[i] >= bd[i] { data[i] = 1 } }
+			for i := range ad {
+				if ad[i] >= bd[i] {
+					data[i] = 1
+				}
+			}
 		}
 	default:
 		return nil, fmt.Errorf("GreaterOrEqual: unsupported type %T", a)

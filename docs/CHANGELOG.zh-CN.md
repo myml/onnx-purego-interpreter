@@ -2,7 +2,55 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 生产切换与完整验收（42s 长音频、完整 Wyoming 音频事件、切换/回滚演练、默认二进制 N150 实测）、TTS/STT 性能优化（剩余热点）、长音频分段生产化、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、默认二进制 N150 实测、并发压力、完整单二进制非 WAV 上传、TTS 性能（N150 v00 仍约 1.9x 实时）与剩余热点、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+
+## 2026-12-24（第五阶段收尾：TTS/ASR 性能优化、opset 18 第四批、N150 再次预览）
+
+### TTS 最新性能与优化
+
+- 新优化：**4×16 AVX2+FMA GEMM 微内核**（由 4×8 → 4×16，微基准约 +25%；8×8 / 4×24 实测更慢已放弃）；B panel packing 阈值 `M>=128`；Add/Sub/Mul/Div 与 LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回退；与标量逐位一致）。
+- 本机串行最新（与 ORT 零噪声）：v00 `你好世界。` **默认 3.745s / SIMD 0.750s**（maxAbs 8.77e-6 / 1.09e-5；45056 样本）；`。` **默认 1.158s / SIMD 0.273s**（maxAbs 约 7.5e-8 / 1.0e-7）；`a。` **默认 1.272s / SIMD 0.279s**。
+- 相对最初：v00 SIMD 47.3s → 0.750s（约 **63x**）；短句 11.7s → 0.273s（约 **43x**）。旧 3.81s / 0.977s 保留为阶段二记录。
+- 剩余热点（profile）：4×16 微内核 40%、`LoadFloat32x8Slice` 23.6%、im2col1d memmove 10.9%、`StoreSlice` 7.9%、Broadcast 4.2%；下一步是数据搬运/im2col 直写 B panel/预打包权重，不是继续扩算子。
+- `tts/melotts/README.md` 性能表已更新为当前值（保留优化前/阶段一/阶段二记录）。
+
+### ASR 最新性能与优化
+
+- `MatMulInteger`：int32 累加、去掉逐元素减 bZP、4 行共享 B、4 路展开、按 4 行任务组并行（KernelConfig 尊重 `UseParallelOps` / `MaxThreads`）；`Where` 增加标量/广播快速路径（里程表增量索引，替代逐元素 3 次 `BroadcastIndex`）。
+- 本机 int8：2s 稳态 **0.617s**（RTF≈0.31；原 2.06s）；13.6s 整段 **3.578s**（RTF≈0.26；原 13.35–13.96s，约 3.7–3.9x）；13.6s 分段 **3.703s / 2.68GB**；文本逐字一致、内存持平；2s 烟测 `开饭时间`。
+- 剩余瓶颈：MatMulInteger 仍约 64–72% CPU；float32 attention GEMM 约 13%（本轮 SIMD 微内核会进一步改善）；小 M 分块、8 行/打包可再优化。
+- `stt/sensevoice/PERF.md` 与包 README 已由 ASR 工作更新，本条目不重复其全文。
+
+### opset 18 第四批（已落地）
+
+- `Resize`：`exclude_outside=1`（v11+；与 axes / antialias / keep_aspect_ratio_policy / coordinate modes 组合，数值对齐 ORT；v10 忽略）。
+- `Split`：`num_outputs > axis size` 按 ONNX reference 处理（末尾 0 块；v17 旧路径不变）+ analysis `inferSplit` 输出形状校验。
+- `LayerNormalization`：f64 输入（单/多输出；`Mean` / `InvStdDev` 的 `stash_type=1` 输出为 float32；`stash_type!=1` 多输出仍报错）。
+- 测试：`internal/ops/resize18_test.go`、`internal/ops/split_cast_p1_test.go`、`internal/ops/layernorm_f64_test.go`、`internal/analysis/split_inference_test.go`。
+- 剩余：Resize `tf_crop_and_resize` / `half_pixel_symmetric` / nearest tie 规则、Cast int 源饱和与 f16/bf16 等、Pad int/bool constant、版本化注册/矩阵、Scatter/Bitwise/GroupNorm、ConvTranspose `auto_pad` / `output_shape` 等。
+
+### N150 再次预览（新二进制，非生产）
+
+- 新 `wyoming-bridge-simd`（SHA `8d7ec91d…9132a`）重跑同一完整 Wyoming 全链路脚本；预览 11300/17860 + 独立 settings、`GOMEMLIMIT=3GiB GOMAXPROCS=4`；现网 10300/7860、三服务、settings 全程未动；预览已停止、端口已释放；**未切生产**。
+- 实测：TTS `。` **0.565s**、v00 **1.980s**、流式输入 **1.920s**；ASR 2s **1.399s**（RTF 0.700）、13.6s **8.836s**（RTF 0.650）、42s **28.665s**（RTF 0.683）；2s/13.6s/42s 文本分别全匹配（42s 3× 标准文案逐字一致），无 FAILURES；峰值 RSS：TTS 后 2.22GB、流式后 2.38GB、13.6s 后 3.12GB、42s 后 **3.41GB**；无 OOM；停止后生产 available≈7.8GB。
+- 相对本机 N150 慢约 **2.1–2.6x**：TTS v00 0.750→1.980s、短句 0.273→0.565s、ASR 2s 0.617→1.399s、13.6s 3.578→8.836s。
+- **结论：ASR 在 N150 已达到实时（RTF 0.65–0.70）；TTS v00 约 1.98s / 1.02s 音频（RTF≈1.94），仍约 1.9x 实时；生产仍为 HTTP 后端，未切生产。** TTS 仍是切生产的主要门槛；ASR 已实时。
+- 未验证：默认二进制 N150 实测、生产切换/回滚演练、并发压力、完整单二进制非 WAV 上传。
+- 完整 Wyoming 逐事件结果与同步记录见 `cmd/wyoming-bridge/deploy/README.md` §5.1。
+
+### 测试与验证
+
+- 默认全量 `MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 与 `GOEXPERIMENT=simd MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 均 exit 0（本轮实测；STT 默认约 25.8s / SIMD 约 10.5s）。
+- `go vet ./...`、`go build ./...`、`git diff --check` 通过。
+- 新增/更新测试：`internal/ops/gemm_simd_avx2_16_test.go`、`activation_simd_amd64_test.go`、`activation_simd_dispatch_test.go`、`binary_simd_dispatch_test.go`、`where_fast_test.go`、`layernorm_f64_test.go`、`resize18_test.go`、`split_cast_p1_test.go`、`internal/analysis/split_inference_test.go` 等。
+
+### 文档
+
+- `README.md`：更新 TTS 当前性能/阶段记录/剩余热点、ASR 最新性能与优化、opset 18 第四批、N150 再次预览表与结论、风险/剩余/测试段；明确 ASR 实时、TTS 仍约 1.9x 实时、未切生产、不替代线上。
+- `Operators.md`：更新 Resize、Split、LayerNormalization、MatMulInteger、Where 备注；统计数字不变。
+- `tts/melotts/README.md`：性能表与性能现状更新为当前值（保留阶段记录）。
+- `cmd/wyoming-bridge/deploy/README.md`：更新 §5 本机参考、§5.1 N150 再次预览（保留完整 Wyoming 逐事件结果）、§7 风险与 §8 检查清单。
+- `docs/CHANGELOG.zh-CN.md`：追加本条目。
 
 ## 2026-12-24（第四阶段：N150 非生产预览实测）
 

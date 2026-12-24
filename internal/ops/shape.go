@@ -491,6 +491,28 @@ func validateSplitSizes(splits []int, nOut, axisSize int, source string) error {
 	return nil
 }
 
+// splitSizesForNumOutputs 计算 Split-18 num_outputs 的分块大小。
+// 可整除时均分；不可整除时前 n-1 块为 ceil(axis/n)、最后一块为剩余；
+// 当 n > axisSize 时，参考实现的切片结果是前 axisSize 块各 1、其余块为 0。
+func splitSizesForNumOutputs(axisSize, numOutputs int) []int {
+	splits := make([]int, numOutputs)
+	if numOutputs > axisSize {
+		for i := 0; i < axisSize; i++ {
+			splits[i] = 1
+		}
+		return splits
+	}
+	div := axisSize / numOutputs
+	if axisSize%numOutputs != 0 {
+		div++
+	}
+	for i := 0; i < numOutputs-1; i++ {
+		splits[i] = div
+	}
+	splits[numOutputs-1] = axisSize - div*(numOutputs-1)
+	return splits
+}
+
 func splitDense[T tensor.Numeric](x *tensor.Dense[T], node *ir.Node, inputs []tensor.Tensor, axis int) ([]tensor.Tensor, error) {
 	shape := x.Shape()
 	ndim := shape.NDim()
@@ -553,18 +575,9 @@ func splitDense[T tensor.Numeric](x *tensor.Dense[T], node *ir.Node, inputs []te
 			}
 		}
 		if newSemantics {
-			if numOutputs > axisSize {
-				return nil, fmt.Errorf("Split: num_outputs=%d exceeds axis size %d", numOutputs, axisSize)
-			}
-			// Split-18：不可整除时前 n-1 块取 ceil(axisSize/n)，最后一块更小。
-			div := axisSize / numOutputs
-			if axisSize%numOutputs != 0 {
-				div++
-			}
-			for i := 0; i < numOutputs; i++ {
-				splits = append(splits, div)
-			}
-			splits[numOutputs-1] += axisSize - div*numOutputs
+			// Split-18：不可整除时前 n-1 块取 ceil(axisSize/n)，最后一块更小；
+			// num_outputs > axisSize 时与 ONNX 参考实现一致：前 axisSize 块各 1，其余为 0。
+			splits = append(splits, splitSizesForNumOutputs(axisSize, numOutputs)...)
 		} else {
 			// 旧版本兼容路径：保持原先"余数加到末块"的行为。
 			splitSize := axisSize / numOutputs

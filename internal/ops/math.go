@@ -196,8 +196,16 @@ func binaryOp[T tensor.Numeric](a, b *tensor.Dense[T], fn func(T, T) T) (*tensor
 		aStr := tensor.Strides(aShape)
 		bStr := tensor.Strides(bShape)
 		for d := 0; d < ndim; d++ {
-			if aShape[d] == 1 { aBS[d] = 0 } else { aBS[d] = aStr[d] }
-			if bShape[d] == 1 { bBS[d] = 0 } else { bBS[d] = bStr[d] }
+			if aShape[d] == 1 {
+				aBS[d] = 0
+			} else {
+				aBS[d] = aStr[d]
+			}
+			if bShape[d] == 1 {
+				bBS[d] = 0
+			} else {
+				bBS[d] = bStr[d]
+			}
 		}
 		innerN := outShape[ndim-1]
 		outerN := size / innerN
@@ -305,6 +313,9 @@ func dispatchBinaryOp(inputs []tensor.Tensor, fn32 func(float32, float32) float3
 }
 
 func opAdd(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
+	if out, ok := binaryOpF32Fast(inputs, binaryAdd); ok {
+		return []tensor.Tensor{out}, nil
+	}
 	out, err := dispatchBinaryOp(inputs,
 		func(a, b float32) float32 { return a + b },
 		func(a, b float64) float64 { return a + b },
@@ -318,6 +329,9 @@ func opAdd(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 }
 
 func opSub(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
+	if out, ok := binaryOpF32Fast(inputs, binarySub); ok {
+		return []tensor.Tensor{out}, nil
+	}
 	out, err := dispatchBinaryOp(inputs,
 		func(a, b float32) float32 { return a - b },
 		func(a, b float64) float64 { return a - b },
@@ -331,6 +345,9 @@ func opSub(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 }
 
 func opMul(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
+	if out, ok := binaryOpF32Fast(inputs, binaryMul); ok {
+		return []tensor.Tensor{out}, nil
+	}
 	out, err := dispatchBinaryOp(inputs,
 		func(a, b float32) float32 { return a * b },
 		func(a, b float64) float64 { return a * b },
@@ -344,6 +361,9 @@ func opMul(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 }
 
 func opDiv(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
+	if out, ok := binaryOpF32Fast(inputs, binaryDiv); ok {
+		return []tensor.Tensor{out}, nil
+	}
 	out, err := dispatchBinaryOp(inputs,
 		func(a, b float32) float32 { return a / b },
 		func(a, b float64) float64 { return a / b },
@@ -431,6 +451,3 @@ func opMod(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	}
 	return []tensor.Tensor{out}, nil
 }
-
-
-

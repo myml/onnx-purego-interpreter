@@ -287,7 +287,7 @@ func TestResizeKeepAspectRatioPolicy(t *testing.T) {
 
 // TestResizeAntialiasOpset18 验证 antialias：linear/cubic 下采样与 ONNX 参考实现一致；
 // v17 忽略该属性（无 antialias）；nearest+antialias 明确报错；并覆盖 pytorch_half_pixel 与
-// 其他未实现选项的显式错误。
+// 其他未实现选项的显式错误（exclude_outside 已由 TestResizeExcludeOutside 覆盖）。
 func TestResizeAntialiasOpset18(t *testing.T) {
 	x := func() *tensor.Dense[float32] {
 		return opset18FloatTensor(tensor.Shape{1, 1, 4, 4}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
@@ -405,7 +405,6 @@ func TestResizeAntialiasOpset18(t *testing.T) {
 			name  string
 			attrs map[string]ir.AttrValue
 		}{
-			{"exclude_outside", map[string]ir.AttrValue{"mode": opset18String("linear"), "exclude_outside": opset18Int(1)}},
 			{"tf_crop_and_resize", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("tf_crop_and_resize")}},
 			{"half_pixel_symmetric", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("half_pixel_symmetric")}},
 			{"invalid_coord_mode", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("bogus")}},
@@ -417,6 +416,100 @@ func TestResizeAntialiasOpset18(t *testing.T) {
 					t.Fatal("expected explicit error")
 				}
 			})
+		}
+	})
+}
+
+// TestResizeExcludeOutside 验证 exclude_outside=1：
+//   - 与 cubic / linear+antialias 组合时越界采样点权重置 0 并重新归一化（与 ORT 对齐）；
+//   - exclude_outside 自 Resize-11 引入：v11/v17 生效，v10 忽略该属性（旧行为不变）；
+//   - 与 coordinate modes（half_pixel / asymmetric 等）组合使用现有坐标变换。
+func TestResizeExcludeOutside(t *testing.T) {
+	x2 := opset18FloatTensor(tensor.Shape{2, 2}, 1, 2, 4, 5)
+	x4 := func() *tensor.Dense[float32] {
+		return opset18FloatTensor(tensor.Shape{1, 1, 4, 4}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+	}
+	axes := ir.AttrInts{Value: []int64{2, 3}}
+
+	t.Run("cubic_2d_exclude_outside", func(t *testing.T) {
+		want := []float32{0.594594, 1.195946, 1.797297, 2.398649, 3.0, 3.601351, 4.202703, 4.804054, 5.405406}
+		for _, version := range []int64{11, 18} {
+			node := opset18Node("Resize", version, map[string]ir.AttrValue{
+				"mode":            opset18String("cubic"),
+				"exclude_outside": opset18Int(1),
+			}, 1)
+			out, err := resizeRun(t, node, x2, nil, []int64{3, 3})
+			if err != nil {
+				t.Fatalf("v%d cubic exclude_outside: %v", version, err)
+			}
+			if !out.Shape().Equal(tensor.Shape{3, 3}) {
+				t.Fatalf("v%d shape = %v, want [3 3]", version, out.Shape())
+			}
+			assertClose(t, "Resize cubic exclude_outside", out.Data(), want, 1e-5)
+		}
+	})
+
+	t.Run("cubic_4d_axes_exclude_outside", func(t *testing.T) {
+		node := opset18Node("Resize", 18, map[string]ir.AttrValue{
+			"mode":            opset18String("cubic"),
+			"axes":            axes,
+			"exclude_outside": opset18Int(1),
+		}, 1)
+		out, err := resizeRun(t, node, x4(), nil, []int64{2, 2})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		want := []float32{2.857143, 5.114286, 11.885715, 14.142858}
+		assertClose(t, "Resize cubic 4D exclude_outside", out.Data(), want, 1e-5)
+	})
+
+	t.Run("linear_antialias_exclude_outside", func(t *testing.T) {
+		node := opset18Node("Resize", 18, map[string]ir.AttrValue{
+			"mode":            opset18String("linear"),
+			"axes":            axes,
+			"antialias":       opset18Int(1),
+			"exclude_outside": opset18Int(1),
+		}, 1)
+		out, err := resizeRun(t, node, x4(), nil, []int64{2, 2})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		want := []float32{4.57143, 6.142858, 10.857145, 12.428574}
+		assertClose(t, "Resize linear AA exclude_outside", out.Data(), want, 1e-5)
+	})
+
+	t.Run("cubic_antialias_exclude_outside", func(t *testing.T) {
+		node := opset18Node("Resize", 18, map[string]ir.AttrValue{
+			"mode":            opset18String("cubic"),
+			"axes":            axes,
+			"antialias":       opset18Int(1),
+			"exclude_outside": opset18Int(1),
+		}, 1)
+		out, err := resizeRun(t, node, x4(), nil, []int64{2, 2})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		want := []float32{3.836734, 5.70204, 11.297958, 13.163265}
+		assertClose(t, "Resize cubic AA exclude_outside", out.Data(), want, 1e-5)
+	})
+
+	t.Run("v10_ignores_exclude_outside", func(t *testing.T) {
+		// Resize-10 没有 exclude_outside 属性；即使模型携带也应被忽略（旧行为不变）。
+		baseNode := opset18Node("Resize", 10, map[string]ir.AttrValue{"mode": opset18String("linear")}, 1)
+		baseOut, err := resizeRun(t, baseNode, x2, []float32{2, 2}, nil)
+		if err != nil {
+			t.Fatalf("v10 baseline: %v", err)
+		}
+		attrNode := opset18Node("Resize", 10, map[string]ir.AttrValue{
+			"mode":            opset18String("linear"),
+			"exclude_outside": opset18Int(1),
+		}, 1)
+		attrOut, err := resizeRun(t, attrNode, x2, []float32{2, 2}, nil)
+		if err != nil {
+			t.Fatalf("v10 exclude_outside ignored: %v", err)
+		}
+		if !reflect.DeepEqual(baseOut.Data(), attrOut.Data()) {
+			t.Fatalf("v10 should ignore exclude_outside: base=%v attr=%v", baseOut.Data(), attrOut.Data())
 		}
 	})
 }

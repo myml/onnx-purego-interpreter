@@ -224,3 +224,82 @@ func TestCastTypeMatrixExtensions(t *testing.T) {
 		}
 	})
 }
+
+// TestSplitNumOutputsExceedsAxisOpset18 验证 num_outputs > axis size 的 ONNX 参考行为：
+// 前 axisSize 块各 1，其余块为 0（与 onnx.reference 一致）；旧版本 v17 仍按旧兼容路径
+// 把余数放到末块（旧行为不变）。
+func TestSplitNumOutputsExceedsAxisOpset18(t *testing.T) {
+	newX := func(n int) *tensor.Dense[float32] {
+		data := make([]float32, n)
+		for i := range data {
+			data[i] = float32(i + 1)
+		}
+		return tensor.NewDense[float32](tensor.Shape{n}, data)
+	}
+	run := func(version int64, axisSize, nOut int) ([]tensor.Tensor, error) {
+		node := opset18Node("Split", version, map[string]ir.AttrValue{
+			"axis":        opset18Int(0),
+			"num_outputs": opset18Int(int64(nOut)),
+		}, nOut)
+		return opSplit(node, []tensor.Tensor{newX(axisSize)})
+	}
+	shapeList := func(outs []tensor.Tensor) []int {
+		got := make([]int, len(outs))
+		for i, o := range outs {
+			got[i] = o.Shape()[0]
+		}
+		return got
+	}
+	concat := func(outs []tensor.Tensor) []float32 {
+		got := []float32{}
+		for _, o := range outs {
+			got = append(got, o.(*tensor.Dense[float32]).Data()...)
+		}
+		return got
+	}
+
+	cases := []struct {
+		name     string
+		axisSize int
+		nOut     int
+		want     []int
+	}{
+		{"2_into_3", 2, 3, []int{1, 1, 0}},
+		{"2_into_4", 2, 4, []int{1, 1, 0, 0}},
+		{"1_into_3", 1, 3, []int{1, 0, 0}},
+		{"3_into_5", 3, 5, []int{1, 1, 1, 0, 0}},
+		{"0_into_2", 0, 2, []int{0, 0}},
+	}
+	for _, tc := range cases {
+		t.Run("v18_"+tc.name, func(t *testing.T) {
+			out, err := run(18, tc.axisSize, tc.nOut)
+			if err != nil {
+				t.Fatalf("Split: %v", err)
+			}
+			if got := shapeList(out); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("split sizes = %v, want %v", got, tc.want)
+			}
+			wantData := make([]float32, tc.axisSize)
+			for i := range wantData {
+				wantData[i] = float32(i + 1)
+			}
+			if got := concat(out); !reflect.DeepEqual(got, wantData) {
+				t.Fatalf("concatenated split data = %v, want %v", got, wantData)
+			}
+		})
+	}
+
+	t.Run("v17_old_semantics_preserved", func(t *testing.T) {
+		// v17 忽略 num_outputs：axisSize=2, nOut=3 → splitSize=0，余数 2 加到末块 → [0,0,2]。
+		out, err := run(17, 2, 3)
+		if err != nil {
+			t.Fatalf("v17 Split: %v", err)
+		}
+		if got := shapeList(out); !reflect.DeepEqual(got, []int{0, 0, 2}) {
+			t.Fatalf("v17 split sizes = %v, want [0 0 2] (old semantics)", got)
+		}
+		if got := concat(out); !reflect.DeepEqual(got, []float32{1, 2}) {
+			t.Fatalf("v17 data = %v, want [1 2]", got)
+		}
+	})
+}

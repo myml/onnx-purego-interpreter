@@ -50,12 +50,17 @@ func opLeakyRelu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 	alpha := node.GetAttrFloat("alpha", 0.01)
 	switch t := inputs[0].(type) {
 	case *tensor.Dense[float32]:
+		src := t.Data()
 		data := make([]float32, t.Len())
-		for i, v := range t.Data() {
-			if v >= 0 {
-				data[i] = v
-			} else {
-				data[i] = v * alpha
+		// SIMDEnabled=false（UseSIMD 关闭或 CPU 不支持）时 simdLeakyReluCopyF32
+		// 必须不执行；默认构建由 fallback 桩返回 false，回退标量循环。
+		if !(activeActConfig != nil && activeActConfig.SIMDEnabled() && simdLeakyReluCopyF32(src, data, alpha)) {
+			for i, v := range src {
+				if v >= 0 {
+					data[i] = v
+				} else {
+					data[i] = v * alpha
+				}
 			}
 		}
 		return []tensor.Tensor{tensor.NewDense[float32](t.Shape().Clone(), data)}, nil
@@ -88,6 +93,13 @@ func opPRelu(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 func reluDense[T tensor.Numeric](t *tensor.Dense[T]) *tensor.Dense[T] {
 	data := make([]T, t.Len())
 	src := t.Data()
+	// float32 且 SIMD 启用时走 256-bit AVX2 副本；否则保持原标量循环。
+	if srcF, ok := any(src).([]float32); ok && activeActConfig != nil && activeActConfig.SIMDEnabled() {
+		if dstF, ok := any(data).([]float32); ok &&
+			simdReluCopyF32(srcF, dstF, actWorkersCheap(len(src))) {
+			return tensor.NewDense[T](t.Shape().Clone(), data)
+		}
+	}
 	var zero T
 	forEachRangeParallel(len(src), actWorkersCheap(len(src)), func(lo, hi int) {
 		for i := lo; i < hi; i++ {

@@ -23,7 +23,7 @@ func RegisterAll(r *Registry, config ...*KernelConfig) {
 
 	// MatMul ops (config-aware: tiled GEMM)
 	r.Register("MatMul", makeMatMul(kc))
-	r.Register("MatMulInteger", opMatMulInteger)
+	r.Register("MatMulInteger", makeMatMulInteger(kc))
 	r.Register("Gemm", opGemm)
 
 	// Activation ops

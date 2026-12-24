@@ -81,9 +81,10 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	if mode == "cubic" && node.OpsetVersion > 0 && node.OpsetVersion <= 10 {
 		return nil, fmt.Errorf("Resize: cubic mode requires opset >= 11")
 	}
-	// 未实现的选项必须显式报错，避免静默产生错误结果。
-	if node.GetAttrInt("exclude_outside", 0) != 0 {
-		return nil, fmt.Errorf("Resize: exclude_outside=1 is not implemented")
+	// exclude_outside 自 Resize-11 引入；旧版本忽略该属性；未知版本按存在处理。
+	excludeOutside := false
+	if node.OpsetVersion <= 0 || node.OpsetVersion >= 11 {
+		excludeOutside = node.GetAttrInt("exclude_outside", 0) != 0
 	}
 	switch coordMode {
 	case "asymmetric", "align_corners", "half_pixel", "pytorch_half_pixel":
@@ -160,7 +161,7 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 
 	switch dt := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		out, err := resizeDenseEx(dt, scales, sizes, axesAttr, axesProvided, keepPolicy, antialias, mode, coordMode, nearestMode, cubicCoeffA)
+		out, err := resizeDenseEx(dt, scales, sizes, axesAttr, axesProvided, keepPolicy, antialias, excludeOutside, mode, coordMode, nearestMode, cubicCoeffA)
 		if err != nil {
 			return nil, err
 		}
@@ -173,7 +174,7 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 // resizeDense 是保留给 Upsample（opset <= 9）与历史调用方的兼容入口：
 // 等价于无 axes、stretch、无 antialias 的 Resize。无效输入回退为恒等拷贝（旧行为）。
 func resizeDense[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes []int64, mode, coordMode, nearestMode string, cubicCoeffA float64) *tensor.Dense[T] {
-	out, err := resizeDenseEx(t, scales, sizes, nil, false, "stretch", false, mode, coordMode, nearestMode, cubicCoeffA)
+	out, err := resizeDenseEx(t, scales, sizes, nil, false, "stretch", false, false, mode, coordMode, nearestMode, cubicCoeffA)
 	if err != nil {
 		return t.Clone().(*tensor.Dense[T])
 	}
@@ -185,7 +186,7 @@ func resizeDense[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes [
 //   - keep_aspect_ratio_policy（仅 sizes 生效）：stretch / not_larger / not_smaller；
 //   - antialias（linear/cubic）：按 ONNX 参考实现的可分离滤波核缩放；
 //   - 4D NCHW 且 N/C 不变、无 antialias 时沿用既有快速路径；其余 rank/场景走通用 N-D 可分离插值。
-func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes []int64, axesAttr []int64, axesProvided bool, keepPolicy string, antialias bool, mode, coordMode, nearestMode string, cubicCoeffA float64) (*tensor.Dense[T], error) {
+func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes []int64, axesAttr []int64, axesProvided bool, keepPolicy string, antialias, excludeOutside bool, mode, coordMode, nearestMode string, cubicCoeffA float64) (*tensor.Dense[T], error) {
 	if mode != "nearest" && mode != "linear" && mode != "cubic" {
 		return nil, fmt.Errorf("Resize: unsupported mode %q", mode)
 	}
@@ -313,13 +314,13 @@ func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes
 		}
 	}
 	ncSame := ndim == 4 && outShape[0] == shape[0] && outShape[1] == shape[1]
-	canFast := ncSame && scaleMatchesOutIn
+	canFast := ncSame && scaleMatchesOutIn && !excludeOutside
 	switch mode {
 	case "nearest":
 		if canFast {
 			return resizeNearestNCHW(t, outShape, coordMode, nearestMode), nil
 		}
-		return resizeNearestGeneric(t, outShape, coordMode, nearestMode, axisScales), nil
+		return resizeNearestGeneric(t, outShape, coordMode, nearestMode, axisScales, excludeOutside), nil
 	case "linear":
 		if !antialias && canFast {
 			return resizeLinearNCHW(t, outShape, coordMode), nil
@@ -329,11 +330,11 @@ func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes
 			return resizeCubicNCHW(t, outShape, coordMode, cubicCoeffA), nil
 		}
 	}
-	return resizeGeneric(t, outShape, mode, coordMode, nearestMode, cubicCoeffA, antialias, axisScales), nil
+	return resizeGeneric(t, outShape, mode, coordMode, nearestMode, cubicCoeffA, antialias, excludeOutside, axisScales), nil
 }
 
 // resizeNearestGeneric 处理非 4D（或 N/C 发生变化的 4D）nearest resize。
-func resizeNearestGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, coordMode, nearestMode string, axisScales []float64) *tensor.Dense[T] {
+func resizeNearestGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, coordMode, nearestMode string, axisScales []float64, excludeOutside bool) *tensor.Dense[T] {
 	shape := t.Shape()
 	ndim := shape.NDim()
 	src := t.Data()
@@ -343,15 +344,48 @@ func resizeNearestGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.
 	for i := 0; i < len(out); i++ {
 		srcIdx := 0
 		rem := i
+		valid := true
 		for d := 0; d < ndim; d++ {
 			outCoord := rem / outStrides[d]
 			rem %= outStrides[d]
-			srcCoord := clampIndex(resizeNearestIndexScale(outCoord, shape[d], outShape[d], axisScales[d], coordMode, nearestMode), shape[d])
+			raw := resizeNearestIndexScale(outCoord, shape[d], outShape[d], axisScales[d], coordMode, nearestMode)
+			if excludeOutside && (raw < 0 || raw >= shape[d]) {
+				valid = false
+				break
+			}
+			srcCoord := clampIndex(raw, shape[d])
 			srcIdx += srcCoord * srcStrides[d]
 		}
-		out[i] = src[srcIdx]
+		if valid {
+			out[i] = src[srcIdx]
+		}
 	}
 	return tensor.NewDense[T](outShape, out)
+}
+
+// finalizeResizeTap 对采样下标做边界处理：普通模式按 ONNX 的 edge padding 夹取；
+// exclude_outside=1 时把越界采样点权重置 0 并对剩余权重重新归一化（全越界时权重全 0，结果 0）。
+func finalizeResizeTap(rawIdx []int, w []float64, inSize int, excludeOutside bool) resizeTap {
+	if excludeOutside {
+		sum := 0.0
+		for j, idx := range rawIdx {
+			if idx < 0 || idx >= inSize {
+				w[j] = 0
+			} else {
+				sum += w[j]
+			}
+		}
+		if sum != 0 {
+			for j := range w {
+				w[j] /= sum
+			}
+		}
+	}
+	idx := make([]int, len(rawIdx))
+	for j, v := range rawIdx {
+		idx[j] = clampIndex(v, inSize)
+	}
+	return resizeTap{idx: idx, w: w}
 }
 
 // resizeTap 表示某一输出坐标在一个轴向上的采样下标与权重。
@@ -362,43 +396,41 @@ type resizeTap struct {
 
 // resizeAxisTaps 计算单轴采样核。non-antialias 时与既有 4D 快速路径公式一致；
 // antialias 时按 ONNX 参考实现的 stretched-triangle/cubic 核计算（仅下采样拉伸滤波）。
-func resizeAxisTaps(outCoord, inSize, outSize int, scale float64, mode, coordMode, nearestMode string, cubicA float64, antialias bool) resizeTap {
+func resizeAxisTaps(outCoord, inSize, outSize int, scale float64, mode, coordMode, nearestMode string, cubicA float64, antialias, excludeOutside bool) resizeTap {
 	x := resizeInputCoordScale(outCoord, inSize, outSize, scale, coordMode)
 	switch mode {
 	case "nearest":
-		return resizeTap{
-			idx: []int{clampIndex(resizeNearestIndexScale(outCoord, inSize, outSize, scale, coordMode, nearestMode), inSize)},
-			w:   []float64{1},
+		raw := resizeNearestIndexScale(outCoord, inSize, outSize, scale, coordMode, nearestMode)
+		if excludeOutside && (raw < 0 || raw >= inSize) {
+			return resizeTap{idx: []int{0}, w: []float64{0}}
 		}
+		return resizeTap{idx: []int{clampIndex(raw, inSize)}, w: []float64{1}}
 	case "linear":
 		if antialias {
-			return resizeAntialiasTaps(x, inSize, outSize, scale, "linear", cubicA)
+			return resizeAntialiasTaps(x, inSize, outSize, scale, "linear", cubicA, excludeOutside)
 		}
 		x0 := int(math.Floor(x))
 		f := x - float64(x0)
-		return resizeTap{
-			idx: []int{clampIndex(x0, inSize), clampIndex(x0+1, inSize)},
-			w:   []float64{1 - f, f},
-		}
+		return finalizeResizeTap([]int{x0, x0 + 1}, []float64{1 - f, f}, inSize, excludeOutside)
 	case "cubic":
 		if antialias {
-			return resizeAntialiasTaps(x, inSize, outSize, scale, "cubic", cubicA)
+			return resizeAntialiasTaps(x, inSize, outSize, scale, "cubic", cubicA, excludeOutside)
 		}
 		xInt := int(math.Floor(x))
-		idx := make([]int, 4)
+		raw := make([]int, 4)
 		w := make([]float64, 4)
 		for j, k := range []int{-1, 0, 1, 2} {
-			idx[j] = clampIndex(xInt+k, inSize)
+			raw[j] = xInt + k
 			w[j] = cubicWeight(x-float64(xInt+k), cubicA)
 		}
-		return resizeTap{idx: idx, w: w}
+		return finalizeResizeTap(raw, w, inSize, excludeOutside)
 	}
 	return resizeTap{idx: []int{0}, w: []float64{1}}
 }
 
 // resizeAntialiasTaps 计算 ONNX Resize antialias 权重：
 // 把线/triangle 或 cubic 核按 max(1, 1/scale) 拉伸；下采样时更多输入像素参与。
-func resizeAntialiasTaps(x float64, inSize, outSize int, axisScale float64, mode string, cubicA float64) resizeTap {
+func resizeAntialiasTaps(x float64, inSize, outSize int, axisScale float64, mode string, cubicA float64, excludeOutside bool) resizeTap {
 	scale := axisScale
 	if scale > 1 {
 		scale = 1
@@ -467,16 +499,16 @@ func resizeAntialiasTaps(x float64, inSize, outSize int, axisScale float64, mode
 		}
 	}
 	startPadded := p + offset
-	idx := make([]int, n)
+	raw := make([]int, n)
 	for j := 0; j < n; j++ {
-		idx[j] = clampIndex(startPadded+j-pad, inSize)
+		raw[j] = startPadded + j - pad
 	}
-	return resizeTap{idx: idx, w: coeffs}
+	return finalizeResizeTap(raw, coeffs, inSize, excludeOutside)
 }
 
 // resizeGeneric 按可分离方式对需要改变尺寸的轴依次插值（linear/cubic，含 antialias）。
 // 未改变尺寸的轴直接保留；非 4D 以及 N/C 变化/antialias 场景均走此路径。
-func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, mode, coordMode, nearestMode string, cubicA float64, antialias bool, axisScales []float64) *tensor.Dense[T] {
+func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, mode, coordMode, nearestMode string, cubicA float64, antialias, excludeOutside bool, axisScales []float64) *tensor.Dense[T] {
 	shape := t.Shape()
 	ndim := shape.NDim()
 	curShape := shape.Clone()
@@ -504,7 +536,7 @@ func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, 
 		}
 		taps := make([]resizeTap, outSize)
 		for oc := 0; oc < outSize; oc++ {
-			taps[oc] = resizeAxisTaps(oc, inSize, outSize, axisScales[ax], mode, coordMode, nearestMode, cubicA, antialias)
+			taps[oc] = resizeAxisTaps(oc, inSize, outSize, axisScales[ax], mode, coordMode, nearestMode, cubicA, antialias, excludeOutside)
 		}
 		newData := make([]float64, outer*outSize*inner)
 		for o := 0; o < outer; o++ {

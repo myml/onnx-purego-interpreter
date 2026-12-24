@@ -275,9 +275,15 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
 - fp32：2 s 约 1.6–2.3 s（RTF≈0.8–1.2）、5.6 s 约 3.7–5.6 s（RTF≈0.7–1.0）、
   13.6 s 约 14–16 s（RTF≈1.1）、**42 s 约 46 s、峰值 RSS 9.7 GB**；
   13.6 s 峰值 RSS 约 5.2 GB。
-- int8：内存更低（2 s 1.1 GB、5.6 s 1.7 GB、13.6 s 3.2 GB），但**不更快**（RTF≈0.9–1.1）；
-  42 s 仍约 9.8 GB（内存由 T 相关激活主导）。
-- **长音频分段（本机 int8，`GOMEMLIMIT=3GiB`；2026-12-24 18:10–18:15 实测）**：
+- int8（**优化前基线**）：内存更低（2 s 1.1 GB、5.6 s 1.7 GB、13.6 s 3.2 GB），但**不更快**
+  （RTF≈0.9–1.1）；42 s 仍约 9.8 GB（内存由 T 相关激活主导）。
+- **int8 内核优化后（2026-12-24 18:40，见 PERF.md E 节）**：`MatMulInteger` 改为 int32 + 4 行
+  共享 B + 任务组并行，`Where` 增加标量+广播快速路径；本机 `TestPerfMetrics/int8`：
+  **2 s 首结果 0.636 s / 稳态 0.617 s（RTF 0.31）→ `开饭时间`**；
+  **13.6 s 整段 3.578 s（RTF 0.263）**（此前 13.35–13.96 s）；峰值 RSS 与优化前持平（13.6 s
+  约 3.15 GB，2 s 约 1.08 GB/多轮累计 1.37–1.46 GB）；文本与旧 int8 逐字一致。长音频分段
+  13.6 s：3.703 s（RTF 0.272）/ 2.68 GB，文本一致；42 s 未重测（避免 42 s 重任务）。
+- **长音频分段（本机 int8，`GOMEMLIMIT=3GiB`；2026-12-24 18:10–18:15 实测，优化前）**：
   - 13.6 s → 2 段（7.68 s + 5.92 s）：**13.96 s / 峰值 RSS 2.68 GB**（整段 int8 为 12.97 s / 3.23 GB）；
     文本与整段基线一致。
   - 42 s → 5 段（8.83/8.74/7.07/9.15/7.93 s）：**40.87 s（RTF 0.97）/ 峰值 RSS 2.98 GB**；
@@ -315,11 +321,13 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
 - 模型版本绑定：测试/期望值针对 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`；
   换用 2025-09-09（粤语微调）或其它模型需重新生成 testdata 与回归。
 - 尚未在 N150 上实测本包（按约束未上传模型/未在 N150 运行）；本机数据仅作参考。
-- 验证状态（2026-12-24 18:15）：轻量单测全部通过；**新增长音频/VAD 验证**：`stt/vad` 全部单测
-  （含真实 Silero 与 ORT golden 对照）、`LongTranscriber` 轻量单测、真实 13.6 s/42 s int8 分段
-  测试（`SENSEVOICE_LONG=1`）均 PASS；`voice-api`、`wyoming-bridge` 的 42 s int8 真实烟测 PASS，
-  bridge 2 s int8 烟测仍为 `开饭时间`（1.09 GB）。**旧模型全量测试**（`TestInt8` 全量、
-  `TestPerfMetrics`、benchmark）仍待机器空闲时重跑；详见 PERF.md 的"验证状态"。
+- 验证状态（2026-12-24 18:45 更新）：**全量 `go test ./stt/sensevoice -count=1` PASS（32.459 s）**，
+  含 `TestFP32`（fp32 文本不变）、`TestInt8` 全量（`code` / zh ITN / `开饭时间。`）、
+  `TestAutoSelection`、metadata 等；`stt/vad` 全量 PASS（1.027 s）；`internal/ops` 全量 PASS
+  （0.346 s）；`TestPerfMetrics/int8` PASS（load 0.329 s，2 s 0.636/0.617 s，13.6 s 3.578 s）；
+  长音频分段 13.6 s PASS（3.703 s / 2684.1 MB）；`voice-api`/`wyoming-bridge` 2 s 烟测 PASS
+  （`开饭时间`，1.09 GB）。此前（18:15）的 VAD/长音频 13.6 s/42 s 分段验证均保留；42 s 本次未重测；
+  fp32 `TestPerfMetrics`/benchmark 仍未跑。详见 PERF.md 的 E 节与验证追加。
 
 ## 集成建议（N150）
 

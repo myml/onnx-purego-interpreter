@@ -211,6 +211,8 @@ func inferOutputs(g *ir.Graph, node *ir.Node, inputs []valueInfo) ([]valueInfo, 
 		return []valueInfo{{dtype: ir.DataTypeInt32, shape: shape}}, nil
 	case "Reshape":
 		return []valueInfo{{dtype: inputs[0].dtype, shape: inferReshape(g, node, inputs)}}, nil
+	case "Split":
+		return inferSplit(g, node, inputs)
 	case "Transpose":
 		return []valueInfo{{dtype: inputs[0].dtype, shape: inferTranspose(node, inputs[0].shape)}}, nil
 	case "Flatten":
@@ -515,6 +517,134 @@ func inferSlice(g *ir.Graph, node *ir.Node, inputs []valueInfo) ir.Shape {
 	}
 
 	return out
+}
+
+// inferSplit 推导 Split 输出形状，并在常量 split 输入/属性/num_outputs 可用时校验
+// 分块数量、非负性与总和。动态 split 输入无法静态确定时保留 dtype、形状未知。
+func inferSplit(g *ir.Graph, node *ir.Node, inputs []valueInfo) ([]valueInfo, error) {
+	nOut := len(node.Outputs)
+	fallback := make([]valueInfo, nOut)
+	if len(inputs) == 0 {
+		return fallback, nil
+	}
+	for i := range fallback {
+		fallback[i].dtype = inputs[0].dtype
+	}
+	shape := inputs[0].shape
+	rank := len(shape)
+	if rank == 0 {
+		return fallback, nil
+	}
+	axis := int(node.GetAttrInt("axis", 0))
+	if axis < 0 {
+		axis += rank
+	}
+	if axis < 0 || axis >= rank {
+		return nil, fmt.Errorf("analysis: node %s (Split) axis %d out of range for rank %d", node.Name, axis, rank)
+	}
+	axisSize := shape[axis]
+	if axisSize < 0 {
+		// 轴长未知（-1 等）：不做静态校验。
+		return fallback, nil
+	}
+	version := node.OpsetVersion
+	numOutputsProvided := (version <= 0 || version >= 18) && node.Attrs["num_outputs"] != nil
+
+	var splits []int
+	haveSplits := false
+	if len(node.Inputs) > 1 && node.Inputs[1] != "" {
+		if numOutputsProvided {
+			return nil, fmt.Errorf("analysis: node %s (Split) has both split input and num_outputs attribute", node.Name)
+		}
+		if vals, ok := constInt64s(g, node.Inputs[1]); ok {
+			for i, v := range vals {
+				if v < 0 {
+					return nil, fmt.Errorf("analysis: node %s (Split) split input[%d]=%d must be non-negative", node.Name, i, v)
+				}
+				splits = append(splits, int(v))
+			}
+			if err := validateInferredSplitSizes(node, splits, nOut, int(axisSize), "split input"); err != nil {
+				return nil, err
+			}
+			haveSplits = true
+		}
+	} else if _, has := node.Attrs["split"]; has {
+		for i, v := range node.GetAttrInts("split", nil) {
+			if v < 0 {
+				return nil, fmt.Errorf("analysis: node %s (Split) split attribute[%d]=%d must be non-negative", node.Name, i, v)
+			}
+			splits = append(splits, int(v))
+		}
+		if err := validateInferredSplitSizes(node, splits, nOut, int(axisSize), "split attribute"); err != nil {
+			return nil, err
+		}
+		haveSplits = true
+	} else if numOutputsProvided {
+		n := int(node.GetAttrInt("num_outputs", 0))
+		if n <= 0 {
+			return nil, fmt.Errorf("analysis: node %s (Split) num_outputs must be positive, got %d", node.Name, n)
+		}
+		if nOut > 0 && n != nOut {
+			return nil, fmt.Errorf("analysis: node %s (Split) num_outputs=%d does not match %d declared outputs", node.Name, n, nOut)
+		}
+		if nOut == 0 {
+			return fallback, nil
+		}
+		splits = splitSizesForAnalysis(int(axisSize), n)
+		haveSplits = true
+	}
+	if !haveSplits || nOut == 0 {
+		// 动态 split 输入或缺少分块元数据：保留 dtype，形状未知（与旧默认行为一致）。
+		return fallback, nil
+	}
+	if len(splits) != nOut {
+		return nil, fmt.Errorf("analysis: node %s (Split) split sizes count %d does not match %d outputs", node.Name, len(splits), nOut)
+	}
+	out := make([]valueInfo, nOut)
+	for i, sz := range splits {
+		sh := cloneShape(shape)
+		sh[axis] = int64(sz)
+		out[i] = valueInfo{dtype: inputs[0].dtype, shape: sh}
+	}
+	return out, nil
+}
+
+func validateInferredSplitSizes(node *ir.Node, splits []int, nOut, axisSize int, source string) error {
+	if nOut > 0 && len(splits) != nOut {
+		return fmt.Errorf("analysis: node %s (Split) %s has %d sizes but %d outputs", node.Name, source, len(splits), nOut)
+	}
+	sum := 0
+	for _, s := range splits {
+		if s < 0 {
+			return fmt.Errorf("analysis: node %s (Split) %s must be non-negative", node.Name, source)
+		}
+		sum += s
+	}
+	if sum != axisSize {
+		return fmt.Errorf("analysis: node %s (Split) %s sums to %d, want axis size %d", node.Name, source, sum, axisSize)
+	}
+	return nil
+}
+
+// splitSizesForAnalysis 与 ops.Split 的 Split-18 num_outputs 分块保持一致：
+// 不可整除时前 n-1 块 ceil(axis/n)、最后一块剩余；n > axisSize 时前 axisSize 块 1、其余 0。
+func splitSizesForAnalysis(axisSize, n int) []int {
+	splits := make([]int, n)
+	if n > axisSize {
+		for i := 0; i < axisSize; i++ {
+			splits[i] = 1
+		}
+		return splits
+	}
+	div := axisSize / n
+	if axisSize%n != 0 {
+		div++
+	}
+	for i := 0; i < n-1; i++ {
+		splits[i] = div
+	}
+	splits[n-1] = axisSize - div*(n-1)
+	return splits
 }
 
 func inferConcat(node *ir.Node, inputs []valueInfo) (ir.Shape, error) {

@@ -533,8 +533,16 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 		if hasAttr("num_outputs") {
 			if version < splitNumOutputsSince {
 				conflict(fmt.Sprintf("Split opset %d has no 'num_outputs' attribute (added in opset 18)", version))
-			} else if hasInput(1) {
-				conflict("Split opset 18 must specify either the 'split' input or the 'num_outputs' attribute, not both")
+			} else {
+				if hasInput(1) {
+					conflict("Split opset 18 must specify either the 'split' input or the 'num_outputs' attribute, not both")
+				}
+				n := node.GetAttrInt("num_outputs", 0)
+				if n <= 0 {
+					conflict("Split num_outputs must be positive")
+				} else if len(node.Outputs) > 0 && int64(len(node.Outputs)) != n {
+					conflict(fmt.Sprintf("Split num_outputs=%d does not match %d declared outputs", n, len(node.Outputs)))
+				}
 			}
 		}
 
@@ -551,13 +559,10 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 			if version < resizeNewAttrsSince && hasAttr("axes", "antialias", "keep_aspect_ratio_policy") {
 				conflict(fmt.Sprintf("Resize opset %d has no axes/antialias/keep_aspect_ratio_policy attributes (added in opset 18)", version))
 			}
-			// 运行时已实现 axes/keep_aspect_ratio_policy 与 linear/cubic antialias；
+			// 运行时已实现 axes/keep_aspect_ratio_policy/antialias/exclude_outside；
 			// 仅对仍会返回显式运行时错误的组合给出可恢复 warning。
 			if hasAttr("antialias") && node.GetAttrInt("antialias", 0) != 0 && node.GetAttrString("mode", "nearest") == "nearest" {
 				unsupported("Resize antialias=1 with mode=nearest is rejected by the runtime (antialias applies only to linear/cubic)")
-			}
-			if hasAttr("exclude_outside") && node.GetAttrInt("exclude_outside", 0) != 0 {
-				unsupported("Resize exclude_outside=1 is not implemented (runtime returns an error)")
 			}
 			if cm := node.GetAttrString("coordinate_transformation_mode", ""); cm == "tf_crop_and_resize" || cm == "half_pixel_symmetric" {
 				unsupported(fmt.Sprintf("Resize coordinate_transformation_mode=%q is not implemented (runtime returns an error)", cm))

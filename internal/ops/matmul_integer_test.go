@@ -60,3 +60,180 @@ func TestMatMulIntegerErrors(t *testing.T) {
 		t.Fatal("expected error for mixed input types")
 	}
 }
+
+// lcgU8 生成确定性 uint8 测试数据（避免依赖 rand 版本/种子差异）。
+func lcgU8(n int, seed uint32) []uint8 {
+	out := make([]uint8, n)
+	s := seed
+	for i := range out {
+		s = s*1664525 + 1013904223
+		out[i] = uint8(s >> 24)
+	}
+	return out
+}
+
+// lcgI8 生成确定性 int8 测试数据。
+func lcgI8(n int, seed uint32) []int8 {
+	u := lcgU8(n, seed)
+	out := make([]int8, n)
+	for i := range u {
+		out[i] = int8(u[i])
+	}
+	return out
+}
+
+// refMatMulIntegerU8 是 uint8 标量零点的逐项参考实现（int64 中间量，按 int32 输出累加）。
+func refMatMulIntegerU8(a, b []uint8, m, k, n int, aZP, bZP int64) []int32 {
+	out := make([]int32, m*n)
+	for row := 0; row < m; row++ {
+		for kk := 0; kk < k; kk++ {
+			av := int64(a[row*k+kk]) - aZP
+			for col := 0; col < n; col++ {
+				out[row*n+col] += int32(av * (int64(b[kk*n+col]) - bZP))
+			}
+		}
+	}
+	return out
+}
+
+// refMatMulIntegerI8 是 int8 标量零点的逐项参考实现。
+func refMatMulIntegerI8(a, b []int8, m, k, n int, aZP, bZP int64) []int32 {
+	out := make([]int32, m*n)
+	for row := 0; row < m; row++ {
+		for kk := 0; kk < k; kk++ {
+			av := int64(a[row*k+kk]) - aZP
+			for col := 0; col < n; col++ {
+				out[row*n+col] += int32(av * (int64(b[kk*n+col]) - bZP))
+			}
+		}
+	}
+	return out
+}
+
+// TestMatMulIntegerKernelAgainstReference 覆盖 uint8/int8、非零零点、N 非 8 倍数/小于 8、
+// 3-D A 以及触发并行阈值的大形状；结果必须与逐项参考实现逐位一致。
+func TestMatMulIntegerKernelAgainstReference(t *testing.T) {
+	cases := []struct {
+		name     string
+		m, k, n  int
+		aZP, bZP uint8
+		parallel bool // 仅作说明（按 work 阈值决定）
+	}{
+		{"1x1x1", 1, 1, 1, 0, 0, false},
+		{"3x5x7 zp", 3, 5, 7, 128, 128, false},
+		{"7x16x13 azp0", 7, 16, 13, 0, 128, false},
+		{"5x9x3", 5, 9, 3, 200, 10, false},
+		{"tail n=8", 2, 4, 8, 120, 130, false},
+		{"tail n=9", 2, 4, 9, 120, 130, false},
+		{"zero zp", 4, 8, 17, 0, 0, false},
+		{"large parallel", 64, 128, 256, 120, 130, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tensor.NewDense[uint8](tensor.Shape{tc.m, tc.k}, lcgU8(tc.m*tc.k, 0x1234))
+			b := tensor.NewDense[uint8](tensor.Shape{tc.k, tc.n}, lcgU8(tc.k*tc.n, 0x9e37))
+			azp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{tc.aZP})
+			bzp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{tc.bZP})
+			gotT, err := opMatMulInteger(nil, []tensor.Tensor{a, b, azp, bzp})
+			if err != nil {
+				t.Fatalf("MatMulInteger: %v", err)
+			}
+			got := gotT[0].(*tensor.Dense[int32])
+			want := refMatMulIntegerU8(a.Data(), b.Data(), tc.m, tc.k, tc.n, int64(tc.aZP), int64(tc.bZP))
+			if !got.Shape().Equal(tensor.Shape{tc.m, tc.n}) {
+				t.Fatalf("shape = %v, want [%d %d]", got.Shape(), tc.m, tc.n)
+			}
+			gd := got.Data()
+			for i := range want {
+				if gd[i] != want[i] {
+					t.Fatalf("out[%d] = %d, want %d (row %d col %d)", i, gd[i], want[i], i/tc.n, i%tc.n)
+				}
+			}
+		})
+	}
+
+	// int8 输入 + 负零点/负数。
+	for _, tc := range []struct {
+		name     string
+		m, k, n  int
+		aZP, bZP int8
+	}{
+		{"i8 4x7x9", 4, 7, 9, -5, 7},
+		{"i8 3x6x2", 3, 6, 2, 0, -128},
+		{"i8 parallel", 64, 128, 128, 3, -7}, // 1,048,576 MAC → 并行阈值边界
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tensor.NewDense[int8](tensor.Shape{tc.m, tc.k}, lcgI8(tc.m*tc.k, 0xabcd))
+			b := tensor.NewDense[int8](tensor.Shape{tc.k, tc.n}, lcgI8(tc.k*tc.n, 0x1357))
+			azp := tensor.NewDense[int8](tensor.Shape{}, []int8{tc.aZP})
+			bzp := tensor.NewDense[int8](tensor.Shape{}, []int8{tc.bZP})
+			gotT, err := opMatMulInteger(nil, []tensor.Tensor{a, b, azp, bzp})
+			if err != nil {
+				t.Fatalf("MatMulInteger: %v", err)
+			}
+			got := gotT[0].(*tensor.Dense[int32])
+			want := refMatMulIntegerI8(a.Data(), b.Data(), tc.m, tc.k, tc.n, int64(tc.aZP), int64(tc.bZP))
+			gd := got.Data()
+			for i := range want {
+				if gd[i] != want[i] {
+					t.Fatalf("out[%d] = %d, want %d", i, gd[i], want[i])
+				}
+			}
+		})
+	}
+
+	// 3-D A × 2-D B + 零点的批量展平。
+	t.Run("3d batch with zp", func(t *testing.T) {
+		shape := tensor.Shape{2, 3, 5}
+		a := tensor.NewDense[uint8](shape, lcgU8(shape.Size(), 0x42))
+		b := tensor.NewDense[uint8](tensor.Shape{5, 7}, lcgU8(35, 0x77))
+		azp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{120})
+		bzp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{130})
+		gotT, err := opMatMulInteger(nil, []tensor.Tensor{a, b, azp, bzp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := gotT[0].(*tensor.Dense[int32])
+		if !got.Shape().Equal(tensor.Shape{2, 3, 7}) {
+			t.Fatalf("shape = %v, want [2 3 7]", got.Shape())
+		}
+		want := refMatMulIntegerU8(a.Data(), b.Data(), 6, 5, 7, 120, 130)
+		gd := got.Data()
+		for i := range want {
+			if gd[i] != want[i] {
+				t.Fatalf("out[%d] = %d, want %d", i, gd[i], want[i])
+			}
+		}
+	})
+}
+
+// TestMatMulIntegerConfigParallelToggle 验证 RegisterAll 注册的 MatMulInteger 遵循
+// KernelConfig.UseParallelOps=false（走串行）且结果与并行/参考实现一致。
+func TestMatMulIntegerConfigParallelToggle(t *testing.T) {
+	a := tensor.NewDense[uint8](tensor.Shape{32, 64}, lcgU8(32*64, 0x1111))
+	b := tensor.NewDense[uint8](tensor.Shape{64, 96}, lcgU8(64*96, 0x2222))
+	azp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{111})
+	bzp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{123})
+	want := refMatMulIntegerU8(a.Data(), b.Data(), 32, 64, 96, 111, 123)
+
+	for _, parallel := range []bool{true, false} {
+		kc := DefaultKernelConfig()
+		kc.UseParallelOps = parallel
+		r := NewRegistry()
+		RegisterAll(r, kc)
+		fn := r.Lookup("MatMulInteger")
+		if fn == nil {
+			t.Fatal("MatMulInteger not registered")
+		}
+		out, err := fn(nil, []tensor.Tensor{a, b, azp, bzp})
+		if err != nil {
+			t.Fatalf("parallel=%v: %v", parallel, err)
+		}
+		gd := out[0].(*tensor.Dense[int32]).Data()
+		for i := range want {
+			if gd[i] != want[i] {
+				t.Fatalf("parallel=%v out[%d] = %d, want %d", parallel, i, gd[i], want[i])
+			}
+		}
+	}
+}
