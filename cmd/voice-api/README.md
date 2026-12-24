@@ -11,9 +11,11 @@
 | `/health` | GET | — | JSON：服务状态 + 两个后端启用/加载状态 |
 
 - TTS 后端：`tts/melotts`（纯 Go 前端 + ONNX，`Synthesize` / 按句 `SynthesizeStream`）。
-- ASR 后端：`stt/sensevoice`（纯 Go fbank/LFR/CMVN + ONNX + CTC，`Transcribe`）。
+- ASR 后端：`stt/sensevoice`（纯 Go fbank/LFR/CMVN + ONNX + CTC，`Transcribe`）；长音频默认经
+  `stt/vad`（Silero VAD v5 纯 Go + 能量回退）+ `LongTranscriber` 切成 ≤10 s 段后识别/拼接。
 - 纯 Go、无 CGO、无新增第三方依赖；不修改 `tts/`、`stt/`、`onnx/` 等已有代码，仅导入。
-- **尚未替代线上**：纯 Go TTS 句级串行、每句约 2 s 量级（见"性能/内存"），ASR 长音频需要 VAD 切段；当前线上仍是
+- **尚未替代线上**：纯 Go TTS 句级串行、每句约 2 s 量级（见"性能/内存"）；ASR 长音频已默认由服务内
+  VAD/能量分段（≤10 s，42 s int8 本机峰值约 2.98 GB），但尚未在 N150 实测；当前线上仍是
   FunASR + Python MeloTTS + sherpa-onnx。本服务用于验证、离线/低并发或后续替换。
 
 ## 目录
@@ -21,12 +23,12 @@
 | 文件 | 说明 |
 |---|---|
 | `main.go` | 入口、HTTP 服务、优雅退出（SIGINT/SIGTERM，最多等 10 s） |
-| `config.go` | flags、默认值、启动前校验（模型目录/文件/语种；已禁用后端不校验） |
+| `config.go` | flags、默认值、启动前校验（模型目录/文件/语种、VAD 参数；已禁用后端不校验） |
 | `backends.go` | `ttsService`/`asrService` 接口、懒加载 + 失败缓存、调用锁、`/health` 状态 |
 | `server.go` | 路由、请求解析/校验、WAV/流式/转写处理、OpenAI 风格 JSON 错误映射 |
 | `internal/voicewav/wav.go` | 本服务专用的 WAV/PCM16 编解码（TTS 编码 WAV、ASR 严格解析 16k mono 16-bit） |
 | `server_test.go`、`config_test.go` | 单元测试（fake 后端，不加载模型；含 bridge 4096 字节读取模式模拟） |
-| `smoke_test.go` | 门控的真实模型烟测（默认 Skip；仅 `"。` 与 2 s 音频） |
+| `smoke_test.go` | 门控的真实模型烟测（默认 Skip；默认仅 `"。` 与 2 s 音频；`asr-long` 可选 42 s/13.6 s 分段） |
 
 ## 快速开始
 
@@ -104,11 +106,17 @@ wyoming-bridge \
 | `-enable-tts` | `true` | 关闭时 `/v1/audio/speech*` 返回 503 JSON `tts_disabled`；不校验 MeloTTS 目录 |
 | `-enable-asr` | `true` | 关闭时 `/v1/audio/transcriptions` 返回 503 JSON `asr_disabled`；不校验 SenseVoice 目录 |
 | `-preload` | `false` | 启动时立即加载已启用后端；默认懒加载 |
+| `-vad` | `true` | ASR 长音频自动分段（Silero VAD + 能量回退）。`false`=关闭分段（整段识别；42 s 约 9.7–9.8 GB 必 OOM，仅对比/排查） |
+| `-vad-model` | `$SILERO_VAD_MODEL`（空） | Silero VAD v5 ONNX 路径。空=自动查找（`<sensevoice-dir>/vad/silero_vad.onnx`、`<dir>/silero_vad.onnx`、父目录 `vad/`），找不到则能量分段；显式路径必须存在（启动校验） |
+| `-vad-max-seconds` | `10` | 长音频分段单段上限秒（允许 2–15；短音频 ≤该值原样单段；N150 建议 ≤10，想留余量可 8） |
 
 启动校验（`config.go`）：
 - 两个后端都关闭 → 启动错误；
 - 已启用但目录为空/不存在/缺必需文件 → 启动错误，并提示设置 `-melotts-dir`/`-sensevoice-dir` 或
   `-enable-tts=false`/`-enable-asr=false`；`-asr-model` 与 `-asr-language` 非法也在此报错；
+- VAD：`-vad-max-seconds` 必须在 [2,15]（0 归一为 10）；显式 `-vad-model` 不存在 → 启动错误；
+  `-vad-model` 为空不在启动期报错（自动发现，找不到则回退能量并打日志）；`-vad=false` 时忽略
+  VAD 路径/段长校验；启动校验不加载 VAD/ASR 模型（懒加载，VAD 在 ASR 首次加载时加载）；
 - 已禁用后端完全不校验（因此只跑 ASR 时不需要 MeloTTS 目录，反之亦然）。
 
 ## 请求语义
@@ -167,11 +175,23 @@ wyoming-bridge \
   - `not a RIFF/WAVE file` / `missing WAV fmt chunk` / `missing WAV data chunk` / `truncated WAV chunk "data" ...`
   - **不重采样、不混音**：bridge 发送前已按 16k mono 编码；其它采样率请先转换。
 - 音频为空 → 400 `empty_audio`；不足 400 样本（25 ms）→ 400 `audio_too_short`。
+- **长音频自动分段（默认开启，`-vad=true`）**：`stt/vad` + `stt/sensevoice.LongTranscriber`。
+  - 音频 ≤ `-vad-max-seconds`（默认 10 s）：**原样单段**，行为与旧版本完全一致（2 s 等短音频不变）。
+  - 音频 > 上限：Silero VAD v5（`-vad-model` 或自动发现）检测语音岛并合并 ≤1 s 停顿；>10 s 的
+    语音岛在低概率/低能量帧切分；长静音跳过；每段独立识别后拼接文本（中文直接拼、英文/韩文词间
+    补空格；详见 `stt/sensevoice/README.md`）。**纯静音长音频不调用 ASR，返回 `{"text":""}`**。
+  - VAD 模型缺失/加载或推理失败：自动回退自适应能量分段（不阻止服务启动）；显式 `-vad-model`
+    不存在则在启动期报错。VAD/分段模式在 ASR 首次加载时打日志：
+    `voice-api: ASR long-audio segmentation: mode=... max=...s vad_loaded=...`。
+  - 分段是内部实现：请求/响应格式不变，不返回 `Segments`/时间戳；分段边界可能有极少数词/空格
+    差异；`-vad=false` 关闭（整段识别，42 s 约 9.7–9.8 GB 必 OOM，仅对比/排查）。
 - 成功返回 `200 application/json`：`{"text":"..."}`。
-  识别默认 `Language=auto`、`ITN=false`（由启动 flags 决定，不按请求覆盖）；返回文本与
-  `stt/sensevoice` 一致（已去 4 个 query field、`▁→空格`、删 `<|...|>`、TrimSpace）。
-- 错误：后端禁用 → 503 `asr_disabled`；加载失败/模型不可用 → 503 `asr_unavailable`；其它推理错误 → 500 `asr_failed`。
-- 不支持 multipart 外的上传方式（如直接二进制 body）、`response_format`、时间戳/分段；没有流式 ASR。
+  识别默认 `Language=auto`、`ITN=false`（由启动 flags 决定，不按请求覆盖）；短音频返回文本与
+  `stt/sensevoice` 一致（已去 4 个 query field、`▁→空格`、删 `<|...|>`、TrimSpace）；长音频为
+  各段结果按上述规则拼接的聚合文本。
+- 错误：后端禁用 → 503 `asr_disabled`；加载失败/模型不可用 → 503 `asr_unavailable`；其它推理错误
+  （含某段失败）→ 500 `asr_failed`。
+- 不支持 multipart 外的上传方式（如直接二进制 body）、`response_format`、时间戳/分段明细；没有流式 ASR。
 
 ### `GET /health`
 
@@ -181,6 +201,8 @@ wyoming-bridge \
 
 - `loaded=false` 且 `enabled=true` 表示尚未收到请求（懒加载）或尚未用 `-preload` 加载。
 - 某已启用后端加载失败后，`error` 字段给出错误（并缓存），`status` 变为 `"degraded"`（HTTP 仍 200）。
+- 长音频分段模式/VAD 加载结果只在 ASR 首次加载时输出日志（见上）；`/health` 仍只报各后端
+  `enabled/loaded/error`，不包含分段状态。
 - 其它方法 → 405 + `Allow: GET`；未知路径 → JSON 404 `not_found`；所有错误均为
   `{"error":{"message":...,"type":"invalid_request_error"|"server_error","code":...}}`。
 
@@ -190,14 +212,21 @@ wyoming-bridge \
 
 | 后端 | 加载/运行内存（峰值 RSS） | 速度（本机，纯 Go） |
 |---|---|---|
-| SenseVoice fp32 | 2 s 音频 ~3.9 GB；13.6 s ~5.2 GB；42 s **~9.7 GB** | 2 s ~1.6–2.3 s；13.6 s ~14–16 s；42 s ~46 s |
-| SenseVoice int8 | 2 s ~1.1 GB；13.6 s ~3.2 GB；42 s **~9.8 GB** | 2 s ~1.9 s；13.6 s ~13 s；42 s ~48 s（不更快） |
+| SenseVoice fp32（整段，未分段） | 2 s 音频 ~3.9 GB；13.6 s ~5.2 GB；42 s **~9.7 GB** | 2 s ~1.6–2.3 s；13.6 s ~14–16 s；42 s ~46 s |
+| SenseVoice int8（整段，未分段） | 2 s ~1.1 GB；13.6 s ~3.2 GB；42 s **~9.8 GB** | 2 s ~1.9 s；13.6 s ~13 s；42 s ~48 s（不更快） |
+| **SenseVoice int8 + 长音频分段（默认 `-vad`，VAD）** | 13.6 s（2 段）**~2.68 GB**；42 s（5 段）**~2.98 GB**（本机 VmHWM，`GOMEMLIMIT=3GiB`） | 13.6 s ~14 s；42 s **~40.6–40.9 s（RTF≈0.97；比整段 47.9 s 更快）**；本服务 42 s HTTP 烟测 40.62 s / 2958.5 MB |
 | MeloTTS 纯 Go | 本机烟测峰值 ~866 MB（`GOMEMLIMIT=3GiB`，与 stream 同进程；模型 170 MB + 前端/会话/激活） | 句级串行；本机 `"。"` 单句约 2.0 s（音频 0.051 s）；长文本按句累加 |
 
 - **懒加载是默认**：没请求时不加载任何模型；`/health` 显示 loaded 状态。`-preload` 适合验收/生产
   （启动即暴露缺文件/坏模型）。
 - **N150（4 核 E-core、8 GB）**：
-  - 纯 Go ASR **禁止 42 s 单段**（~9.7 GB 必 OOM）；必须 VAD 切段 **≤10–15 s（建议 ≤10 s）**，优先 `-asr-model int8`；
+  - 长音频：默认 `-vad=true` 已分段（≤10 s；本机 int8 42 s 峰值 ~2.98 GB、13.6 s ~2.68 GB）；优先
+    `-asr-model int8`；**不要 `-vad=false` 跑 42 s**（整段 ~9.7–9.8 GB 必 OOM）；本机 42 s HTTP 全流程
+    40.62 s，N150 预计慢 2–3 倍（未实测）；fp32 长音频分段未实测（单段预计 ~4–5 GB，不建议与 TTS 同进程）；
+  - 复制 `silero_vad.onnx`（2.2 MB，MIT；不在仓库）到 `<sensevoice-dir>/vad/` 或父目录 `vad/`（自动
+    发现）；缺 VAD 时自动回退能量分段（仍能切，但静音/噪声/异常音频鲁棒性略弱）；显式
+    `-vad-model` 不存在会启动报错；想给系统/TTS 留更多余量可用 `-vad-max-seconds=8`（42 s 峰值约
+    2.6 GB 量级，按单段长度推算，未单测；比 10 s 多 1–2 段）；
   - 只在需要时启用后端（`-enable-tts=false` 或 `-enable-asr=false`）；TTS 与 ASR 同进程会叠加内存，
     建议 **拆两个进程/端口**（TTS 一个、ASR 一个），bridge 分别指向；
   - 用 `GOMEMLIMIT`（如 `GOMEMLIMIT=3GiB`）给 Go 软上限；仍建议给容器留余量；
@@ -209,7 +238,8 @@ wyoming-bridge \
   （依赖 bridge 的 HTTP 客户端超时：ASR 180 s、TTS 300 s），不建议作为公网服务直接暴露（无鉴权/CORS/TLS）。
 - 首次请求延迟 = 模型加载 + 推理：SenseVoice fp32 加载约 1 s、int8 约 0.2–0.35 s；MeloTTS 加载（170 MB
   ONNX + FST/lexicon）；`/health` 不能预热模型，验收前可先 `-preload` 或发一次短请求。
-- 服务本身不缓存/不重采样/不做 VAD；`-listen` 默认 `127.0.0.1:7890`，仅本机 bridge 访问。
+- 服务本身不缓存/不重采样/不混音；ASR 长音频分段在服务内由 `stt/vad` + `LongTranscriber` 完成
+  （默认开，`-vad=false` 关闭）；`-listen` 默认 `127.0.0.1:7890`，仅本机 bridge 访问。
 
 ### 真实模型烟测（可选、门控、默认 Skip）
 
@@ -219,6 +249,11 @@ VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=asr GOMEMLIMIT=2GiB \
   SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
   go test ./cmd/voice-api -run TestSmokeRealBackends -v -count=1 -timeout 10m
 
+# 长音频 42 s（仅 asr-long；分段；int8 本机峰值 ~2.96 GB、约 40.6 s；独立进程、GOMEMLIMIT=3GiB）：
+VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=asr-long GOMEMLIMIT=3GiB \
+  SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+  go test ./cmd/voice-api -run TestSmokeRealBackends -v -count=1 -timeout 4m
+
 # TTS 极短 "。"（wav 与 stream 各一次；本机约 2 s/句；不要跑 v00/42 s）：
 VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=tts,stream GOMEMLIMIT=3GiB \
   MELOTTS_MODEL_DIR=/root/n150/work/tts-model \
@@ -226,14 +261,18 @@ VOICE_API_SMOKE=1 VOICE_API_SMOKE_PARTS=tts,stream GOMEMLIMIT=3GiB \
 ```
 
 烟测只断言：ASR 2 s `zh.wav`（auto/noitn）→ `开饭时间`；TTS 返回合法 44.1 kHz/单声道/16-bit WAV 且非空；
-流式端点响应头精确匹配上述值、体为非空偶数长度 s16le PCM（不是 RIFF）。**不要**用本烟测跑长文本/`v00`/42 s 音频，
-也不要与其它大型 TTS（如 simd 实验）同时运行；建议 `GOMEMLIMIT` + 单独进程。
+流式端点响应头精确匹配上述值、体为非空偶数长度 s16le PCM（不是 RIFF）。`asr-long` part（默认不在
+parts 中）断言 42 s（3×13.6 s）→ 标准文案 ×3、13.6 s → 标准文案，并记录分段耗时/峰值内存。
+**不要**在默认/tts 烟测里跑长文本/`v00`/42 s；`asr-long` 必须独立进程、串行、`GOMEMLIMIT`，不要与其它
+大型 TTS（如 simd 实验）或模型测试同时运行。`asr-long` 默认音频 `audios/long_3x13s_42s.wav`、其次
+`audios/n150_sample_tts_fp32.wav`，可用 `VOICE_API_SMOKE_LONG_WAV` 指定（42 s/13.6 s）。
 
 本机真实烟测结果（2026-12-24，分进程运行；`GOMEMLIMIT=2GiB`/`3GiB`，未与其它 TTS 并行）：
 
 | 场景 | 结果 | 耗时 | 峰值 RSS |
 |---|---|---|---|
 | ASR `zh.wav` 前 2.0 s，int8，auto/noitn | PASS `text="开饭时间"` | 3.37 s（含首次加载；RTF 1.69） | 1083 MB |
+| **ASR 长音频 42 s（`asr-long`，int8，VAD 分 5 段）** | PASS，3× 标准文案逐字一致 | **40.62 s（RTF 0.967）** | **2958.5 MB**（`GOMEMLIMIT=3GiB`） |
 | TTS WAV，输入 `"。"`，默认 speed=1.0/silence_scale=0.2 | PASS，44.1 kHz mono 16-bit，2252 样本（0.051 s） | 2.04 s | 866 MB（与 stream 同进程） |
 | TTS stream，输入 `"。"`（同上） | PASS，头完全匹配，4504 字节 s16le | 2.05 s | 同上 |
 
@@ -257,23 +296,31 @@ PATH=/root/n150/.venv-onnx/bin:$PATH go build ./...
   **bridge 4096 字节读取模式**（首句 ≥4096 与首句 <4096 跨句累积）、ASR 成功（multipart 字段名/`{"text"}`）、
   非 16k/stereo/8-bit/非 PCM/非 WAV/空文件/缺 file/短音频/空音频/非 multipart/禁用/加载失败/推理错误映射、
   `/health`（ok/degraded/405）、未知路径 404、405 `Allow`；
-- `config_test.go`：flags 默认/环境变量/显式值/错误、启动校验（禁用、空目录、缺文件、模型选择 auto/fp32/int8/自定义路径、
-  大小写路径、tokens 缺失、非法语种、只启用一个后端）、懒加载后端的禁用/加载失败缓存与 `/health` 状态。
+- `config_test.go`：flags 默认/环境变量/显式值/错误（含 `-vad`/`-vad-model`/`-vad-max-seconds`）、启动校验
+  （禁用、空目录、缺文件、模型选择 auto/fp32/int8/自定义路径、大小写路径、tokens 缺失、非法语种、
+  VAD 段长越界/显式 VAD 模型缺失/`-vad=false` 忽略、只启用一个后端）、懒加载后端的禁用/加载失败缓存与
+  `/health` 状态。
 
 ## 已知限制 / 风险 / 后续
 
 - **纯 Go 性能**：TTS 句级串行，首段延迟≈首句推理；本机 `"。"` 默认参数约 2.0 s/句（音频仅 0.051 s，短文本 RTF 看似很高），
   长句/多句会按句/音素累加，**未做长文本实测**；ASR 2 s 约 1.6–3.4 s（含加载/GC 波动）、13.6 s 约 13–16 s（4 vCPU）；
-  长文本/长音频不可用；线上仍用 FunASR/sherpa-onnx 方案，本服务用于替换验证/离线/低并发。
-- **内存**：ASR fp32 2 s 峰值 ~3.9 GB；与 TTS 同进程叠加；42 s 单段 ~9.7 GB 必 OOM；N150 8 GB 必须 VAD + int8 +
-  单请求串行/拆进程；未在 N150 实测本服务（模型未上传）。
+  长音频默认分段后本机 int8 42 s 约 40.6 s / 2.98 GB、13.6 s 约 14 s / 2.68 GB（N150 未实测，预计慢 2–3 倍）；
+  TTS 长文本仍未实测；线上仍用 FunASR/sherpa-onnx 方案，本服务用于替换验证/离线/低并发。
+- **内存**：ASR fp32 整段 2 s 峰值 ~3.9 GB；int8 整段 42 s ~9.78 GB（`-vad=false` 时仍会 OOM）；
+  默认分段后 int8 42 s ~2.98 GB、13.6 s ~2.68 GB；与 TTS 同进程会叠加（建议拆进程）；N150 8 GB
+  仍需 int8 + 单请求串行/拆进程 + `GOMEMLIMIT`/MemoryMax；本服务尚未在 N150 实测（模型未上传）。
 - **流式中途失败不可传达**：响应头/音频已发后无法改 HTTP 状态；本服务中止连接，但 bridge 把 unexpected EOF
   当作正常结束 → 可能收到截断音频。可在 bridge 侧加长度/结束标记或先行校验文本；当前仅日志。
 - **bridge 首包 4096 字节语义**：`readFirstPCM` 需要 ≥4096 字节才返回首事件；首句极短会等待后续句/EOF。
 - 忽略 `model`/`voice`（单说话人中文 MeloTTS）；`response_format` 仅 wav（`/speech`）与 pcm（`/stream`）；
   不支持 mp3/opus/aac/flac；`/v1/audio/speech` 不返回 pcm（用 `/stream`）。
 - ASR 严格 16 kHz mono 16-bit PCM WAV；不重采样/不混音；`model`/`language`/ITN 不按请求覆盖（仅启动 flags）；
-  无流式 ASR/时间戳/分段；WAV 头需为 PCM tag=1（WAVE_FORMAT_EXTENSIBLE/float WAV 被拒绝并说明原因）。
+  无流式 ASR/时间戳/分段明细（长音频默认内部分段，`-vad=false` 可关；响应仍只有 `{"text"}`）；
+  WAV 头需为 PCM tag=1（WAVE_FORMAT_EXTENSIBLE/float WAV 被拒绝并说明原因）。
+- 长音频分段限制：模型上下文不跨段，切点 32 ms 帧粒度；边界可能有个别词/标点/空格差异（本机
+  13.6 s/42 s 中文 TTS 与整段基线逐字一致）；无重叠；长静音被跳过；纯静音长音频返回空文本；
+  不支持返回分段/时间戳；分段后的文本语言由各段自动检测（默认 auto，不做跨段语言约束）。
 - 服务无鉴权/CORS/TLS/限流/排队上限/请求超时（依赖 bridge 超时）；仅建议监听回环或可信内网。
 - `-listen 127.0.0.1` 默认；N150 上若 bridge 与 voice-api 同机可行；远程访问需自行加反代/鉴权。
 - `-enable-tts`/`-enable-asr` 默认都 true 且默认目录来自环境变量；**直接运行不带目录会启动失败**（这是有意的

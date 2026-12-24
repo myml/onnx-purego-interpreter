@@ -400,9 +400,27 @@ func conv1dF32Fast(
 		return false
 	}
 
+	kc := activeConvConfig
+
+	// 深度（group == C、icPerGroup == 1）1-D 卷积走直接逐通道内核：
+	// 避免 im2col 与每通道 M=1 的小 GEMM 开销。MeloTTS 的 12 个 group=192 Conv1d
+	// 走此路径；UseDepthwiseKernel=false 时回退到下面的 im2col + GEMM 通用路径。
+	if group > 1 && icPerGroup == 1 && L > 0 && (kc == nil || kc.UseDepthwiseKernel) {
+		workers := 1
+		if N*OC*outL*K > 250_000 && (kc == nil || kc.UseParallelConv) {
+			cfg := kc
+			if cfg == nil {
+				cfg = DefaultKernelConfig()
+			}
+			workers = cfg.Workers()
+		}
+		depthwiseConv1dF32(xData, wData, biasData, outData,
+			N, C, L, OC, K, ocPerGroup, stride, dilation, padLeft, outL, workers)
+		return true
+	}
+
 	// 并行阈值与 conv2d 的 float32 im2col 路径一致；总工作量按每个 (n,g) 估算，
 	// 实际 worker 数还受 ocPerGroup 行数限制。
-	kc := activeConvConfig
 	maxWorkers := 1
 	work := ocPerGroup * outL * colSize
 	if work > 500_000 && (kc == nil || kc.UseParallelConv) {
@@ -502,6 +520,90 @@ func im2col1dF32(
 			row++
 		}
 	}
+}
+
+// depthwiseConv1dF32 计算 1-D depthwise 卷积（group == C、icPerGroup == 1，
+// 允许 ocPerGroup = OC/group >= 1）。输入 [N,C,L]，权重 [C, OC/group, K]，
+// 输出 [N,OC,outL]。对输出通道 oc，输入通道 g = oc/ocPerGroup，权重行恰好
+// 是 w[oc*K:(oc+1)*K]（与 Conv 权重布局一致），因此无需重排权重；
+// 每个 (n,oc) 平面写输出互不相交，按 N*OC 并行。支持 stride、dilation、
+// 正负 pad 与 bias；内部区域用无边界检查的 K 次采样，边界区域做范围判断。
+func depthwiseConv1dF32(
+	xf, wf, bf, of []float32,
+	N, C, L, OC, K, ocPerGroup, stride, dilation, padLeft, outL, maxWorkers int,
+) {
+	forEachIndexParallel(N*OC, maxWorkers, func(plane int) {
+		n := plane / OC
+		oc := plane % OC
+		g := oc / ocPerGroup
+		xRow := xf[(n*C+g)*L : (n*C+g+1)*L]
+		wRow := wf[oc*K : (oc+1)*K]
+		outRow := of[(n*OC+oc)*outL : (n*OC+oc+1)*outL]
+		bv := float32(0)
+		if bf != nil {
+			bv = bf[oc]
+		}
+
+		// 内部区域 [pLo,pHi)：所有 K 个采样点都在 [0,L) 内。
+		pLo := 0
+		if padLeft > 0 {
+			pLo = (padLeft + stride - 1) / stride
+		}
+		if pLo > outL {
+			pLo = outL
+		}
+		pHi := 0
+		if rhs := L - 1 + padLeft - (K-1)*dilation; rhs >= 0 {
+			pHi = rhs/stride + 1
+			if pHi > outL {
+				pHi = outL
+			}
+		}
+		if pHi < pLo {
+			pHi = pLo
+		}
+
+		if K == 3 {
+			w0, w1, w2 := wRow[0], wRow[1], wRow[2]
+			d := dilation
+			for p := pLo; p < pHi; p++ {
+				base := p*stride - padLeft
+				outRow[p] = bv + xRow[base]*w0 + xRow[base+d]*w1 + xRow[base+2*d]*w2
+			}
+		} else {
+			for p := pLo; p < pHi; p++ {
+				base := p*stride - padLeft
+				sum := bv
+				for k := 0; k < K; k++ {
+					sum += xRow[base+k*dilation] * wRow[k]
+				}
+				outRow[p] = sum
+			}
+		}
+		// 边界区域 [0,pLo) 与 [pHi,outL)；pHi >= pLo，两段不重叠。
+		for p := 0; p < pLo; p++ {
+			base := p*stride - padLeft
+			sum := bv
+			for k := 0; k < K; k++ {
+				inPos := base + k*dilation
+				if inPos >= 0 && inPos < L {
+					sum += xRow[inPos] * wRow[k]
+				}
+			}
+			outRow[p] = sum
+		}
+		for p := pHi; p < outL; p++ {
+			base := p*stride - padLeft
+			sum := bv
+			for k := 0; k < K; k++ {
+				inPos := base + k*dilation
+				if inPos >= 0 && inPos < L {
+					sum += xRow[inPos] * wRow[k]
+				}
+			}
+			outRow[p] = sum
+		}
+	})
 }
 
 // conv1dGemmF32 计算 C[M,N] = W[M,K] * B[K,N]（bias 非 nil 时再逐行加 bias）。
@@ -955,6 +1057,25 @@ func convTranspose1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T]
 		}
 	}
 
+	// float32 快速路径：GEMM(W^T, X) + col2im 散射，复用 convGemmF32* 与
+	// SIMD/并行策略；UseConvTransposeGEMM=false 时保持原有标量散射实现。
+	useConvTrGEMM := activeConvConfig == nil || activeConvConfig.UseConvTransposeGEMM
+	if useConvTrGEMM {
+		if xf, ok := any(xData).([]float32); ok {
+			wf := any(wData).([]float32)
+			of := any(outData).([]float32)
+			var bf []float32
+			if biasData != nil {
+				bf = any(biasData).([]float32)
+			}
+			if convTranspose1dF32GEMM(xf, wf, bf, of,
+				N, C, L, OC, K, group, icPerGroup, ocPerGroup,
+				stride, dilation, padLeft, outL) {
+				return any(tensor.NewDense[float32](outShape, of)).(*tensor.Dense[T]), nil
+			}
+		}
+	}
+
 	// 直接散射实现：先按通道填充 bias，再把每个输入位置乘权重累加到输出。
 	for n := 0; n < N; n++ {
 		for oc := 0; oc < OC; oc++ {
@@ -988,6 +1109,129 @@ func convTranspose1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T]
 	}
 
 	return tensor.NewDense[T](outShape, outData), nil
+}
+
+// convTranspose1dF32GEMM 用 GEMM + col2im 计算 float32 1-D 转置卷积。
+// 输入 [N,C,L]，权重 [C, OC/group, K]，输出 [N,OC,outL]。
+//
+// 每个 (n,g) 先把本组权重重排为 WT[ocLocal*K+k, icLocal]，然后
+// GEMM: WT [ocPerGroup*K, icPerGroup] × X_g [icPerGroup, L] → col [ocPerGroup*K, L]，
+// 再按 outPos = inPos*stride - padLeft + k*dilation 把 col 行散射累加到输出。
+// 这样 GEMM 的 FLOPs 与朴素散射相同（不会像按输出位置 gather 那样在
+// stride>1 时因补零放大 stride 倍），并复用 convGemmF32* 的 tiled/SIMD/
+// 行并行实现。output_padding / output_shape 只影响 outL，由越界判断自然裁剪；
+// 支持正负 pad、dilation、group 与 bias；返回 false 时调用方走标量循环。
+func convTranspose1dF32GEMM(
+	xf, wf, bias, of []float32,
+	N, C, L, OC, K, group, icPerGroup, ocPerGroup,
+	stride, dilation, padLeft, outL int,
+) bool {
+	if N < 0 || C <= 0 || L <= 0 || OC <= 0 || K <= 0 || group <= 0 ||
+		icPerGroup <= 0 || ocPerGroup <= 0 || stride <= 0 || dilation <= 0 || outL <= 0 {
+		return false
+	}
+	if group*icPerGroup != C || group*ocPerGroup != OC {
+		return false
+	}
+	if C*ocPerGroup*K > len(wf) || N*C*L > len(xf) || N*OC*outL > len(of) {
+		return false
+	}
+	if bias != nil && len(bias) < OC {
+		return false
+	}
+
+	kc := activeConvConfig
+	maxWorkers := 1
+	work := N * OC * K * L * icPerGroup
+	if work > 500_000 && (kc == nil || kc.UseParallelConv) {
+		cfg := kc
+		if cfg == nil {
+			cfg = DefaultKernelConfig()
+		}
+		maxWorkers = cfg.Workers()
+	}
+
+	// 复用 scratch：wt 每个 group 打包一次（N 个 batch 复用），col 每个
+	// (n,g) clear 后复用；都不在循环内重新分配。
+	wt := getFloat32Scratch(ocPerGroup * K * icPerGroup)
+	col := getFloat32Scratch(ocPerGroup * K * L)
+	defer putFloat32Scratch(wt)
+	defer putFloat32Scratch(col)
+
+	for g := 0; g < group; g++ {
+		// 权重 w[ic, ocLocal, k] → WT[(ocLocal*K+k), ic]。
+		for icLocal := 0; icLocal < icPerGroup; icLocal++ {
+			srcBase := (g*icPerGroup + icLocal) * ocPerGroup * K
+			for ocLocal := 0; ocLocal < ocPerGroup; ocLocal++ {
+				for k := 0; k < K; k++ {
+					wt[(ocLocal*K+k)*icPerGroup+icLocal] = wf[srcBase+ocLocal*K+k]
+				}
+			}
+		}
+		for n := 0; n < N; n++ {
+			xSlice := xf[n*C*L+g*icPerGroup*L : n*C*L+(g+1)*icPerGroup*L]
+			clear(col)
+			conv1dGemmF32(wt, xSlice, col, nil, ocPerGroup*K, L, icPerGroup, maxWorkers)
+			oOff := (n*OC + g*ocPerGroup) * outL
+			oSlice := of[oOff : oOff+ocPerGroup*outL]
+			col2im1dAddF32(col, oSlice, ocPerGroup, K, L, outL, stride, dilation, padLeft, maxWorkers)
+		}
+	}
+	if bias != nil {
+		forEachIndexParallel(N*OC, maxWorkers, func(row int) {
+			bv := bias[row%OC]
+			dst := of[row*outL : (row+1)*outL]
+			for i := range dst {
+				dst[i] += bv
+			}
+		})
+	}
+	return true
+}
+
+// col2im1dAddF32 把 col [ocPerGroup*K, L] 按 1-D 转置卷积的几何关系
+// 散射累加到输出 of [ocPerGroup, outL]（仅追加，不初始化）。同一 oc 的
+// 不同 k/inPos 可能落到同一 outPos，因此对 outPos 做 +=；不同 oc 输出
+// 行互不相交，可按 oc 并行。
+func col2im1dAddF32(
+	col, of []float32,
+	ocPerGroup, K, L, outL, stride, dilation, padLeft, maxWorkers int,
+) {
+	forEachIndexParallel(ocPerGroup, maxWorkers, func(oc int) {
+		outRow := of[oc*outL : (oc+1)*outL]
+		for k := 0; k < K; k++ {
+			off := k*dilation - padLeft // outPos = inPos*stride + off
+			if off > outL-1 {
+				continue
+			}
+			inLo := 0
+			if off < 0 {
+				inLo = (-off + stride - 1) / stride
+			}
+			if inLo > L-1 {
+				continue
+			}
+			inHi := L - 1
+			if h := (outL - 1 - off) / stride; h < inHi {
+				inHi = h
+			}
+			if inLo > inHi {
+				continue
+			}
+			colRow := col[(oc*K+k)*L : (oc*K+k+1)*L]
+			if stride == 1 {
+				dst := outRow[off+inLo : off+inHi+1]
+				src := colRow[inLo : inHi+1]
+				for i, v := range src {
+					dst[i] += v
+				}
+			} else {
+				for p := inLo; p <= inHi; p++ {
+					outRow[p*stride+off] += colRow[p]
+				}
+			}
+		}
+	})
 }
 
 func convTranspose2d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *ir.Node) (*tensor.Dense[T], error) {

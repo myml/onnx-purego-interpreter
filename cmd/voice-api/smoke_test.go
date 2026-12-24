@@ -28,10 +28,12 @@ import (
 //	  go test ./cmd/voice-api -run TestSmokeRealBackends -v -count=1 -timeout 10m
 //
 // 可用环境变量：
-//   - VOICE_API_SMOKE_PARTS：默认 "asr,tts,stream"；可只跑某几项（如 "asr" 或 "tts,stream"）。
+//   - VOICE_API_SMOKE_PARTS：默认 "asr,tts,stream"；可只跑某几项（如 "asr"、"asr-long" 或 "tts,stream"）。
+//     "asr-long" 为长音频（默认 42s / 13.6s）经 /v1/audio/transcriptions 的分段识别烟测，较重，默认不在 parts 中。
 //   - VOICE_API_SMOKE_ASR_MODEL：默认 "int8"（降低内存；可设 auto/fp32/int8）。
 //   - VOICE_API_SMOKE_TTS_TEXT：默认 "。"（极短；不要改成 v00 长文本）。
 //   - VOICE_API_SMOKE_WAV：ASR 测试 WAV（默认 <SENSEVOICE_MODEL_DIR>/test_wavs/zh.wav，取前 2 s）。
+//   - VOICE_API_SMOKE_LONG_WAV：asr-long 测试 WAV（默认 audios/long_3x13s_42s.wav，其次 audios/n150_sample_tts_fp32.wav）。
 //
 // 本测试只做一次/每端点一次极短合成（本机 `。"` 约 2 s/次；含模型加载），不覆盖长音频；
 // N150 上的性能/内存见包 README。
@@ -51,15 +53,18 @@ func TestSmokeRealBackends(t *testing.T) {
 		}
 		return false
 	}
-	doASR, doTTS, doStream := wantPart("asr"), wantPart("tts"), wantPart("stream")
+	doASR, doTTS, doStream, doLong := wantPart("asr"), wantPart("tts"), wantPart("stream"), wantPart("asr-long")
 
 	cfg := config{
-		Listen:      "127.0.0.1:0",
-		EnableTTS:   doTTS || doStream,
-		EnableASR:   doASR,
-		ASRModel:    "int8",
-		ASRLanguage: "auto",
-		ASRITN:      false,
+		Listen:        "127.0.0.1:0",
+		EnableTTS:     doTTS || doStream,
+		EnableASR:     doASR || doLong,
+		ASRModel:      "int8",
+		ASRLanguage:   "auto",
+		ASRITN:        false,
+		VADEnabled:    true,
+		VADModelPath:  strings.TrimSpace(os.Getenv("SILERO_VAD_MODEL")),
+		VADMaxSeconds: 10.0,
 	}
 	if m := strings.TrimSpace(os.Getenv("VOICE_API_SMOKE_ASR_MODEL")); m != "" {
 		cfg.ASRModel = m
@@ -158,6 +163,78 @@ func TestSmokeRealBackends(t *testing.T) {
 		})
 	}
 
+	// ---- ASR 长音频：42s / 13.6s -> 分段识别（默认 int8；需 GOMEMLIMIT；较重，仅 asr-long part） ----
+	if doLong {
+		t.Run("asr-long", func(t *testing.T) {
+			audioDir := strings.TrimSpace(os.Getenv("SENSEVOICE_AUDIO_DIR"))
+			if audioDir == "" {
+				audioDir = "/root/n150/work/models/sensevoice/audios"
+			}
+			longPath := strings.TrimSpace(os.Getenv("VOICE_API_SMOKE_LONG_WAV"))
+			if longPath == "" {
+				for _, cand := range []string{
+					filepath.Join(audioDir, "long_3x13s_42s.wav"),
+					filepath.Join(audioDir, "n150_sample_tts_fp32.wav"),
+				} {
+					if _, err := os.Stat(cand); err == nil {
+						longPath = cand
+						break
+					}
+				}
+			}
+			if longPath == "" {
+				t.Skipf("no long audio under %s (set VOICE_API_SMOKE_LONG_WAV)", audioDir)
+			}
+			raw, err := os.ReadFile(longPath)
+			if err != nil {
+				t.Fatalf("read long audio %q: %v", longPath, err)
+			}
+			pcm, err := voicewav.DecodeWAV16kMono(raw)
+			if err != nil {
+				t.Fatalf("decode %q: %v", longPath, err)
+			}
+			wav, err := voicewav.EncodeWAV16(pcm, 16000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			durSec := float64(len(pcm)) / 16000.0
+			ct, body := makeMultipartASR(t, wav, true, map[string]string{"model": "sensevoice"})
+			t0 := time.Now()
+			resp, err := client.Post(srv.URL+"/v1/audio/transcriptions", ct, bytes.NewReader(body))
+			if err != nil {
+				t.Fatalf("POST /v1/audio/transcriptions (long): %v", err)
+			}
+			respBody, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			dur := time.Since(t0)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("ASR long status=%d body=%s", resp.StatusCode, respBody)
+			}
+			var out struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(respBody, &out); err != nil {
+				t.Fatalf("ASR long response JSON: %v; body=%s", err, respBody)
+			}
+			t.Logf("ASR long (model=%s audio=%s dur=%.2fs): %.3fs rtf=%.3f text_len=%d", cfg.ASRModel, longPath, durSec, dur.Seconds(), dur.Seconds()/durSec, len([]rune(out.Text)))
+			base := filepath.Base(longPath)
+			switch base {
+			case "long_3x13s_42s.wav":
+				if want := strings.Repeat(smokeLongPhrase, 3); out.Text != want {
+					t.Errorf("ASR long text mismatch\n got: %q\nwant: %q", out.Text, want)
+				}
+			case "n150_sample_tts_fp32.wav", "n150_asr_in_fp32.wav":
+				if out.Text != smokeLongPhrase {
+					t.Errorf("ASR long text = %q, want %q", out.Text, smokeLongPhrase)
+				}
+			default:
+				if out.Text == "" {
+					t.Errorf("ASR long text is empty")
+				}
+			}
+		})
+	}
+
 	// ---- TTS WAV：极短 "。" ----
 	if doTTS {
 		t.Run("tts-wav", func(t *testing.T) {
@@ -232,6 +309,9 @@ func TestSmokeRealBackends(t *testing.T) {
 		})
 	}
 }
+
+// smokeLongPhrase 是 13.6 s / 42 s（3×13.6 s）测试音频的标准文本。
+const smokeLongPhrase = "人工智能语音合成技术近年来发展迅速已经广泛应用于智能客服车载导航和有声读物等场景本次测试用于评估在低功耗处理器上的实时合成与识别性能"
 
 // parseWAVAny 解析任意采样率的 PCM16 WAV（仅用于烟测中校验 TTS 的 44.1 kHz WAV）。
 func parseWAVAny(t *testing.T, data []byte) (rate, channels, bits int, pcm []byte) {

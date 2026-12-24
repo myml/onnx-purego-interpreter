@@ -27,12 +27,12 @@
 - **当前分支：** `feat/opset18`
 - **路线图与当前状态：**
   1. **核心运行时、opset 18 目标模型与严格 opset/domain 校验（已落地）**：MeloTTS ONNX 图与 SenseVoice（fp32 / int8）模型已可在纯 Go 运行时跑通；Session 加载期已接入严格 opset/domain 校验（`analysis.ValidateModelOpsets` + `DefaultOpsetPolicy`，加载期报错）。子图 opset 继承、`ai.onnx` 域归一、`com.microsoft` 域的 `Attention` / `RotaryEmbedding` 已支持；默认不限制最大 opset（不拒绝 >18）；MeloTTS 加载 warnings=0。
-  2. **SIMD 与 conv1d 热路径（P0 + conv1d 已优化，P1 / 完整接线待做）**：`internal/ops/gemm_f32_simd_amd64.go`、`gemm_packed_simd_amd64.go` 等已落地；`conv1d` float32 路径已改为 im2col + 现有 GEMM（默认构建即比旧标量四重循环快约 9x，`GOEXPERIMENT=simd` 再约 2x）。默认构建仍为纯 Go 标量；只有 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA（受 `UseSIMD` 开关控制）才启用 SIMD。通用 tiled / `FusedMatMul` 等尚未完全接线，**N150 未实测**。
+  2. **SIMD 与 conv 热路径（P0 + conv1d / ConvTranspose1d / depthwise 已优化，P1 / 完整接线待做）**：`internal/ops/gemm_f32_simd_amd64.go`、`gemm_packed_simd_amd64.go` 等已落地；`conv1d` float32 路径已改为 im2col + 现有 GEMM（默认约 9x，`GOEXPERIMENT=simd` 再约 2x），`ConvTranspose1d` 已改为 GEMM + col2im（`UseConvTransposeGEMM` 门控），depthwise conv1d 已用直接内核（`UseDepthwiseKernel` 门控，失败/关闭回退 im2col+GEMM）。默认构建仍为纯 Go 标量；只有 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA（受 `UseSIMD` 开关控制）才启用 SIMD。通用 tiled / `FusedMatMul` 等尚未完全接线，**N150 未实测**。
   3. **纯 Go TTS / STT 运行时与接入原型（已落地）**：`tts/melotts`（MeloTTS 前端 + 推理）与 `stt/sensevoice`（SenseVoice fbank/LFR/CMVN/CTC + 推理，fp32/int8）已实现并验证；`cmd/voice-api`（OpenAI 兼容语音 API）与 `cmd/wyoming-bridge`（默认 HTTP 后端保留现网行为，可选进程内纯 Go 后端）已纳入 fork。详见下文。
-  4. **尚未完成（开发中 / 计划中）**：N150 部署与实测、TTS/STT 性能优化（conv1d 后仍有剩余热点）、VAD/分段服务化、完整单二进制（ffmpeg/非 WAV 上传等）；SIMD P1 与完整接线、opset 18 P1 剩余项也待完成。**当前尚未替代线上 TTS/STT 服务。**
+  4. **尚未完成（开发中 / 计划中）**：N150 部署与预览实测、TTS/STT 性能优化（conv1d / ConvTranspose1d / depthwise 后仍有剩余热点）、长音频分段生产化与 N150 实测、完整单二进制（ffmpeg/非 WAV 上传等）；SIMD P1 与完整接线、opset 18 P1 剩余项也待完成。**当前尚未替代线上 TTS/STT 服务。**
 
 > [!NOTE]
-> 核心运行时、严格 opset/domain 校验、opset 18 P1 五项语义、SIMD P0 + conv1d 热路径、`tts/melotts`、`stt/sensevoice` 与 `cmd/voice-api`、`cmd/wyoming-bridge` 接入原型已落地；但 **N150 部署与实测、TTS/STT 性能优化、VAD/分段服务化、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线与 opset 18 P1 剩余项尚未完成**。当前版本不能直接替代线上 TTS/STT 服务；已知性能风险见下文。
+> 核心运行时、严格 opset/domain 校验、opset 18 P1 三批语义、SIMD P0 + conv1d / ConvTranspose1d / depthwise 热路径、`tts/melotts`、`stt/sensevoice`、`stt/vad` + `LongTranscriber` 长音频分段，以及 `cmd/voice-api`、`cmd/wyoming-bridge` 接入原型已落地；但 **N150 部署与预览实测、TTS/STT 性能优化（剩余热点）、长音频分段生产化与 N150 实测、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线与 opset 18 P1 剩余项尚未完成**。当前版本不能直接替代线上 TTS/STT 服务；已知性能风险见下文。
 >
 > **中文文档约定：** 函数名与 API 标识符保持英文；新增的函数注释与文档使用中文。本仓库以 `README.md` 为中文主文档，`README_EN.md`、`README_JA.md` 分别保留英文与日文版本（用于对照上游内容；本 fork 的最新进展以本中文 README 为准），`Operators.md` 为中文版算子覆盖文档；本 fork 的变更记录见 [docs/CHANGELOG.zh-CN.md](docs/CHANGELOG.zh-CN.md)。
 
@@ -43,23 +43,24 @@
 ### 已实现并验证
 
 - **严格 opset / domain 校验（Session 加载期）**：`onnx.NewSession` / `NewSessionWithOptions` 加载时调用 `analysis.ValidateModelOpsets` + `analysis.DefaultOpsetPolicy`（实现见 `internal/analysis/opset.go` 及测试）。不支持的算子/域、缺失或冲突的 opset、明显的版本语义矛盾会在加载期报错；未覆盖的 opset 18 语义保留为 `Warnings()` 警告。子图 opset 继承、`ai.onnx` 域归一、`com.microsoft` 域的 `Attention` / `RotaryEmbedding` 已支持；默认不限制最大 opset（**不会拒绝 >18 的模型**）；MeloTTS 加载 warnings=0。
-- **opset 18 P1 五项语义（已落地）**：`Pad` 18 `axes`（第 4 输入；旧版本忽略；负 padding 仍支持）、10 个 Reduce 的 `noop_with_empty_axes` + axes 来源优先级、`Reshape` 的 `allowzero`、`Split` 18 的 `num_outputs`、`LayerNormalization` 多输出（`Mean` / `InvStdDev`；`stash_type != 1` 明确报错）。`analysis` 中对应 warning 已移除（仍有 Resize 18 的 `axes` / `antialias` 等剩余 warning）。测试：`internal/ops/opset18_semantics_test.go`、`internal/analysis/reshape_allowzero_test.go`。
+- **opset 18 P1 语义（已落地，三批）**：第一批：`Pad` 18 `axes`（第 4 输入；旧版本忽略；负 padding 仍支持）、10 个 Reduce 的 `noop_with_empty_axes` + axes 来源优先级、`Reshape` 的 `allowzero`、`Split` 18 的 `num_outputs`、`LayerNormalization` 多输出（`Mean` / `InvStdDev`；`stash_type != 1` 明确报错）。第三批：`Resize` 18 的 `axes` 属性、`keep_aspect_ratio_policy`（`stretch` / `not_larger` / `not_smaller`）、`antialias`（`linear` / `cubic`）、非 4D 可分离插值、v10/11/17/18 版本边界与未支持模式显式报错；`Split` 的 `split` 输入校验与 `num_outputs` 互斥；`Cast` 新增 `UINT8` 目标、`float64 → int8`、bool 源归一化。`analysis` 中对应 warning 已移除（仍有 Resize 等剩余 warning）。测试：`internal/ops/opset18_semantics_test.go`、`internal/analysis/reshape_allowzero_test.go`、`internal/ops/resize18_test.go`、`internal/ops/split_cast_p1_test.go`。剩余 P1：Resize `exclude_outside` / `tf_crop_and_resize` / `half_pixel_symmetric`、Cast f16/bf16/uint16 等、LayerNorm f16/f64、Split `num_outputs > axis size`、版本化注册/矩阵等。
 - **MeloTTS ONNX 图（opset 18）**：已可在本仓库以纯 Go 跑通。为支持该模型新增了 6 个随机算子（`RandomNormal`、`RandomNormalLike`、`RandomUniform`、`RandomUniformLike`、`Bernoulli`、`Multinomial`），补齐了 `Cast` 的 bool/uint8 到 int32/int64/float64 等转换，并为 `ConvTranspose` 增加了 1-D 支持（用于 VITS 波形上采样）。此前对图输出的零噪声对照为外部验证（最大误差约 1e-9 量级），不是仓库内的自动化测试；端到端 TTS 验证见下文。
-- **conv1d 性能优化（已落地）**：`internal/ops/conv.go` 的 3-D `conv1d` float32 路径改为 im2col + 现有 GEMM（支持 stride / dilation / 正负 pad / group / bias，K=1 特化、scratch 复用、按输出通道并行）；**默认构建即比原标量四重循环快约 9x，`GOEXPERIMENT=simd` 再约 2x**。MeloTTS 实测：v00 `你好世界。` 优化前 47.4s → 默认 5.29s → SIMD 2.44s；`。` 11.7s → 1.50s → 0.70s；`a。` 13.8s → 1.61s → 0.79s。零噪声与 ORT 的 maxAbs：v00 默认 8.77e-6 / SIMD 1.09e-5，短文本约 1e-7。剩余热点：`ConvTranspose` 1-D、depthwise、elementwise/activation、norm/attention；**N150 未实测**。
-- **SenseVoice（STT 目标）模型**：fp32 与 int8 模型均可在纯 Go 运行时跑通。为此新增了 `MatMulInteger`（当前为**部分支持**，限制见“新增算子与行为变更”）以及 `internal/materialize` 对 `uint8` / `int8` 标量 `int32_data` 初始化数据的支持；运行时包见下文。
-- **纯 Go TTS 运行时（`tts/melotts`）**：MeloTTS 文本前端 + ONNX 推理 + 后处理已落地。默认规则顺序 `date, number, phone, new_heteronym`，`noise_scale=0.667` / `noise_scale_w=0.8`，`length_scale=1.0`，`silence_scale=0.2`，`sid=1`。已验证：20 条单句 x/tones 与 sherpa 逐元素一致；8 条多句前端一致；14 条文本 × 7 规则组合 FST 与 kaldifst 逐字节一致；300 条随机 FST 语料 300/300。端到端零噪声验证（外部验证）与最新性能见下文“纯 Go TTS / STT 包”：v00 `你好世界。` 默认 5.29s / SIMD 2.44s，仍非实时（RTF 约 5.2 / 2.4），**不能宣称实时代替现网**。
-- **纯 Go STT 运行时（`stt/sensevoice`）**：fbank/LFR/CMVN/CTC 纯 Go 实现，支持 fp32 / int8；默认 `Language=auto`、`ITN=false`（与现网 FunASR 默认对齐）。已用 2 s / 5.6 s 等向量与 ORT 对照。**长音频 42 s 约 9.7 GB（int8 约 9.8 GB）；N150（8 GB）必须先用 VAD 切段到 ≤10–15 s。**
+- **conv1d / ConvTranspose1d / depthwise 性能优化（已落地）**：`conv1d` float32 路径改为 im2col + 现有 GEMM（默认约 9x，`GOEXPERIMENT=simd` 再约 2x）；`ConvTranspose1d` 改为 GEMM + col2im（支持 stride / dilation / 正负 pad / `output_padding` / `output_shape` / group / bias；`UseConvTransposeGEMM` 门控，关闭回退原标量散射）；depthwise conv1d 使用直接内核（`UseDepthwiseKernel` 门控，失败/关闭回退 im2col+GEMM）。**当前 MeloTTS 实测（本机 4 vCPU，零噪声）**：v00 `你好世界。`：优化前 47.4s → 阶段一默认 5.29s / SIMD 2.44s → **当前默认 3.81s / SIMD 0.977s**（45056 样本；maxAbs 8.77e-6 / 1.09e-5；SIMD RTF≈0.96，默认约 3.7x 音频时长）；`。`：11.7s → 1.50s / 0.70s → **当前 1.14s / 0.346s**（maxAbs 约 7.5e-8 / 1.0e-7）；`a。`：**当前 1.24s / 0.346s**。相对最初默认约 **12.4x**、SIMD 约 **48x**。剩余热点（SIMD profile）：GEMM 微内核约 43%、memmove 约 13%、`BroadcastFloat32x8` 约 11%、StoreSlice 约 6.4%、elementwise/Pad 约 5–8%，FusedConv epilogue 很小，LayerNorm/Softmax 占比小；下一步是微内核/数据布局与 elementwise，而不是继续扩算子。**N150 未实测。**
+- **SenseVoice（STT 目标）模型**：fp32 与 int8 模型均可在纯 Go 运行时跑通。为此新增了 `MatMulInteger`（当前为**部分支持**，限制见“新增算子与行为变更”）以及 `internal/materialize` 对 `uint8` / `int8` 标量 `int32_data` 初始化数据的支持；运行时包与长音频分段见下文。
+- **长音频 VAD / 分段（已落地）**：新增 `stt/vad`（纯 Go Silero VAD v5 + 能量回退；默认 `MaxSegmentSeconds=10`、阈值 0.5、merge gap 1.0s、pad 0.25s；短音频 ≤10s 原样单段不跑 VAD；`Disabled`/`-vad=false` 可关；长静音跳过；无 overlap）与 `stt/sensevoice` 的 `NewLongTranscriber`、`LongTranscriber.Transcribe` / `TranscribeInt16`、`LongResult{Result, Segments, Segmented}`。本机 int8 实测：13.6s 分 2 段 = 13.96s / 峰值 2.68GB；42s 分 5 段 = 40.87s / 峰值 2.98GB（整段 int8 约 9.78GB、fp32 约 9.70GB）；文本逐字一致；2s 行为不变（`开饭时间`，约 1.09GB）。VAD 模型缺失/失败自动能量回退（13.6s 回退逐字一致）；Silero 模型不在仓库，需放到 `<sensevoice-dir>/vad/silero_vad.onnx`（MIT，2.2MB）。详见下文“stt/sensevoice”与 `stt/vad/README.md`。
+- **纯 Go TTS 运行时（`tts/melotts`）**：MeloTTS 文本前端 + ONNX 推理 + 后处理已落地。默认规则顺序 `date, number, phone, new_heteronym`，`noise_scale=0.667` / `noise_scale_w=0.8`，`length_scale=1.0`，`silence_scale=0.2`，`sid=1`。已验证：20 条单句 x/tones 与 sherpa 逐元素一致；8 条多句前端一致；14 条文本 × 7 规则组合 FST 与 kaldifst 逐字节一致；300 条随机 FST 语料 300/300。端到端零噪声验证（外部验证）与最新性能见下文“纯 Go TTS / STT 包”：v00 `你好世界。` 当前默认 3.81s / SIMD 0.977s（本机 SIMD RTF≈0.96，默认约 3.7x 音频时长）；N150 未实测，**仍不能宣称可替代线上**。
+- **纯 Go STT 运行时（`stt/sensevoice`）**：fbank/LFR/CMVN/CTC 纯 Go 实现，支持 fp32 / int8；默认 `Language=auto`、`ITN=false`（与现网 FunASR 默认对齐）。已用 2 s / 5.6 s 等向量与 ORT 对照。长音频默认经 `stt/vad` + `LongTranscriber` 分段后识别（≤10 s）；`cmd/voice-api` / `cmd/wyoming-bridge` 已默认接入。**不要关闭 VAD/直接用 `Recognizer.Transcribe` 整段跑 42 s（约 9.7–9.8 GB，N150 8 GB 必 OOM）；N150 未实测。**
 - **会话级随机可复现**：新增 `onnx.WithRandomSeed(seed)`，同一 `Session` 的多次 `Run` 可复现；默认（未设置 seed）每次 `Run` 变化；节点自带的 `seed` 属性优先。实现位于 `onnx/random_seed.go` 等，详见“新增 API：WithRandomSeed”。
-- **测试与数据生成**：新增 `onnx/random_seed_test.go`、`onnx/random_session_test.go`，`testdata/generate_test_models.py` 新增 `random_session` 用例（生成目录已 gitignore），以及随机算子、`MatMulInteger`、`ConvTranspose` 1-D、`Cast`、`uint8`/`int8` 初始化、Pad 负 padding（`internal/ops/pad_negative_test.go`）、conv1d 快速路径（`internal/ops/conv1d_fastpath_test.go`）、opset 18 语义（`internal/ops/opset18_semantics_test.go`、`internal/analysis/reshape_allowzero_test.go`）等单测；`tts/melotts` 前端测试、`stt/sensevoice` 测试与 `cmd/voice-api`、`cmd/wyoming-bridge` 回归测试已加入。**本次更新时验证：`MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 全绿（含 `cmd/voice-api`、`cmd/wyoming-bridge` 回归测试、`stt/sensevoice` 约 40s；`tts/melotts` 前端测试需设置 `MELOTTS_MODEL_DIR`，未设置则 Skip；TTS 模型 smoke test 默认 Skip，需 `MELOTTS_E2E=1`），`go vet ./...` 通过，`go build ./...` 通过，`GOEXPERIMENT=simd go test ./internal/ops ./onnx ./tts/melotts` 通过，`git diff --check` 干净。**
+- **测试与数据生成**：新增 `onnx/random_seed_test.go`、`onnx/random_session_test.go`，`testdata/generate_test_models.py` 新增 `random_session` 用例（生成目录已 gitignore），以及随机算子、`MatMulInteger`、`ConvTranspose` 1-D、`Cast`、`uint8`/`int8` 初始化、Pad 负 padding（`internal/ops/pad_negative_test.go`）、conv1d / ConvTranspose1d / depthwise 快速路径（`internal/ops/conv1d_fastpath_test.go`、`internal/ops/conv_transpose_1d_fastpath_test.go`、`internal/ops/conv1d_depthwise_test.go`）、opset 18 P1（`internal/ops/opset18_semantics_test.go`、`internal/ops/resize18_test.go`、`internal/ops/split_cast_p1_test.go`、`internal/analysis/reshape_allowzero_test.go`）、长音频/VAD（`stt/vad/vad_test.go`、`stt/sensevoice/long_test.go`、`cmd/wyoming-bridge/go_asr_long_test.go`）等单测；`tts/melotts` 前端测试、`stt/sensevoice` 测试与 `cmd/voice-api`、`cmd/wyoming-bridge` 回归测试已加入。**本次更新时验证：`MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 全绿（含 `stt/vad`、`cmd/voice-api`、`cmd/wyoming-bridge` 回归测试、STT 约 38.6s；`tts/melotts` 前端测试需设置 `MELOTTS_MODEL_DIR`，未设置则 Skip；TTS 模型 smoke test 默认 Skip，需 `MELOTTS_E2E=1`）；`go vet ./...`、`go build ./...` 本轮复核通过；`git diff --check` 干净。`GOEXPERIMENT=simd` 定向测试（`go test ./internal/ops ./onnx ./tts/melotts ./stt/vad ./cmd/voice-api/... ./cmd/wyoming-bridge`）已通过。**
 
 ### 开发中 / 计划中（尚未完成）
 
-- **N150 部署与实测**：`cmd/voice-api`、`cmd/wyoming-bridge` 原型已落地，但**尚未部署 N150**；`cmd/wyoming-bridge` 默认仍使用 HTTP 后端（`-tts-backend=http -asr-backend=http`），未改动现有 `/root/n150/wyoming-bridge` 与 N150 环境；TTS/STT 均未在 N150 实测。
-- **TTS / STT 性能优化**：conv1d 已优化（默认约 9x，SIMD 再约 2x），但剩余热点（`ConvTranspose` 1-D、depthwise、elementwise/activation、norm/attention）尚未优化；TTS v00 RTF 约 5.2（默认）/ 2.4（SIMD），STT 长音频内存高；性能优化未完成。
-- **VAD / 分段服务化**：STT 在 N150（8 GB）必须 VAD 切段到 ≤10–15 s（建议 ≤10 s）并串行处理；分段/VAD 与生产服务化尚未实现（`stt/sensevoice` 与 `cmd/voice-api` 均不含 VAD/重采样）。
-- **完整单二进制与生产部署**：`cmd/wyoming-bridge` 可构建单二进制（Web UI + Wyoming + 进程内模型），但非 WAV 上传仍走 ffmpeg、模型权重外置，默认仍 HTTP 后端；完整纯 Go 单二进制与生产部署尚未完成。
-- **SIMD P1 / 完整接线**：P0 GEMM + conv1d 热路径已优化；P1 与完整接线（通用 tiled / `FusedMatMul` 等）待做，N150 未实测。
-- **opset 18 P1 剩余项**：Resize 18 高级属性、Cast 全矩阵、LayerNorm f16/f64、Split `split` 输入边界、版本化注册/矩阵等仍待补齐。
+- **N150 部署与预览实测**：`cmd/wyoming-bridge/deploy/` 已加入 N150 预览/切换服务文件、模型 sha256 与部署 README，但**均未在 N150 执行**。N150 只读核查事实：Go 1.24.4、8GB（约 6.7GB avail）、根盘 3.5G free、无 SenseVoice ONNX 模型、MeloTTS 模型已有；模型未上传/部署；`cmd/wyoming-bridge` 默认仍 HTTP 后端，未改动现有 `/root/n150/wyoming-bridge` 与 N150 环境。**下一步是 N150 预览实测（不切生产）。**
+- **TTS / STT 性能优化**：TTS 已完成 conv1d / ConvTranspose1d / depthwise 优化（本机 v00 默认 3.81s / SIMD 0.977s），但剩余热点（GEMM 微内核约 43%、memmove、`BroadcastFloat32x8`、StoreSlice、elementwise/Pad 等）仍待优化；N150 未实测。STT 长音频默认分段后本机 int8 42s 约 40.87s / 2.98GB，N150 预计慢 2–3 倍。
+- **长音频分段生产化**：`stt/vad` + `LongTranscriber` 与 cmd 默认接入已落地；仍需 N150 实测、fp32 长音频分段评估、分段边界质量回归与 `GOMEMLIMIT`/MemoryHigh 等资源兜底；`stt/vad` 不含重采样/混音，`cmd/voice-api` 不重采样。
+- **完整单二进制与生产部署**：`cmd/wyoming-bridge` 可构建单二进制（Web UI + Wyoming + 进程内模型），但非 WAV 上传仍走 ffmpeg、模型权重外置，默认仍 HTTP 后端；N150 部署、预览实测与生产切换（仅在验收后）尚未完成。
+- **SIMD P1 / 完整接线**：P0 + conv1d / ConvTranspose1d / depthwise 热路径已优化；P1 与完整接线（通用 tiled / `FusedMatMul` 等）待做，N150 未实测；下一步优化微内核/数据布局与 elementwise，而不是继续扩算子。
+- **opset 18 P1 剩余项**：Resize `exclude_outside` / `tf_crop_and_resize` / `half_pixel_symmetric`、Cast f16/bf16/uint16 等、LayerNorm f16/f64、Split `num_outputs > axis size`、版本化注册/矩阵等仍待补齐。
 - **最终目标（计划中）**：以纯 Go 运行 MeloTTS TTS 与 SenseVoice STT 并接入 Web / Wyoming；目前仍在推进中，尚未达到可直接替代线上服务的程度。
 
 ## 功能特性
@@ -69,9 +70,9 @@
 - **广泛的算子支持** — 已支持 165 / 198 个（约 83.3%，其中 `MatMulInteger` 为部分支持；按 [Operators.md](Operators.md) 表格统计，截至 2026/12/24）；本 fork 新增 6 个随机算子与 `MatMulInteger` 等
 - **可复现随机数** — 新增 `onnx.WithRandomSeed`，同一会话多次运行可复现随机算子结果（默认每次运行变化），详见下文
 - **严格 opset / domain 校验** — Session 加载期校验算子/域与 opset 一致性；默认不限制最大 opset（不拒绝 >18 的模型）
-- **纯 Go TTS / STT 运行时** — `tts/melotts`（MeloTTS 前端 + 推理）与 `stt/sensevoice`（SenseVoice fbank/LFR/CMVN/CTC + 推理，fp32/int8）；模型资产不随仓库分发
+- **纯 Go TTS / STT 运行时** — `tts/melotts`（MeloTTS 前端 + 推理）与 `stt/sensevoice`（SenseVoice fbank/LFR/CMVN/CTC + 推理，fp32/int8；长音频经 `stt/vad` + `LongTranscriber` 分段）；模型资产不随仓库分发
 - **语音服务接入原型** — `cmd/voice-api`（OpenAI 兼容语音 API）与 `cmd/wyoming-bridge`（默认 HTTP 后端，可选进程内纯 Go 后端）；尚未部署 N150、不替代线上
-- **SIMD P0 + conv1d 热路径（可选，实验性）** — float32 GEMM 的 AVX2+FMA 微内核与 conv1d im2col+GEMM 优化（默认构建 conv1d 约 9x；SIMD 仅 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA 时启用；P1/完整接线待做）
+- **SIMD P0 + conv 热路径（可选，实验性）** — float32 GEMM 的 AVX2+FMA 微内核，以及 conv1d（im2col+GEMM）、ConvTranspose1d（GEMM+col2im）、depthwise conv1d（直接内核）优化；SIMD 仅 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA 时启用；P1/完整接线待做
 - **图优化** — 自动应用 18 个 pass，包括 Conv+BN 融合、LayerNorm/RMSNorm 融合、常量折叠、死节点消除等
 
 ## 安装
@@ -259,16 +260,21 @@ sess, err := onnx.NewSessionWithOptions(modelBytes,
 - 回归测试：新增 `internal/ops/pad_negative_test.go`（1-D / 2-D 裁剪、裁剪 + padding）。
 - 该修复也是 TTS 极短文本端到端验证（`。`、`a。`）的前置条件，见“纯 Go TTS / STT 包”。
 
-### opset 18 P1 语义（已落地）
+### opset 18 P1 语义（已落地，三批）
 
-- `Pad`：支持 opset 18 的 `axes` 输入（第 4 个输入，指定 padding 作用轴；旧版本忽略）；负 padding（裁剪）仍支持。
-- `Reduce*`（10 个）：支持 `noop_with_empty_axes`，并按 opset 18 的 axes 来源优先级处理（axes 输入优先于属性）。
-- `Reshape`：支持 `allowzero`（opset 14+；`allowzero=1` 时 0 作为显式零维，0 与 -1 同用时保留 -1 为未知维；旧版本忽略）。
-- `Split`：支持 opset 18 的 `num_outputs`。
-- `LayerNormalization`：支持多输出 `Mean` / `InvStdDev`；`stash_type != 1` 明确报错。
-- `analysis` 中对应 warning 已移除；仍有 Resize 18 的 `axes` / `antialias` 等剩余 warning。
-- 测试：`internal/ops/opset18_semantics_test.go`、`internal/analysis/reshape_allowzero_test.go`。
-- 剩余 P1：Resize 18 高级属性、Cast 全矩阵、LayerNorm f16/f64、Split `split` 输入边界、版本化注册/矩阵等。
+- **第一批（opset 18 P1 五项）**：
+  - `Pad`：支持 opset 18 的 `axes` 输入（第 4 个输入，指定 padding 作用轴；旧版本忽略）；负 padding（裁剪）仍支持。
+  - `Reduce*`（10 个）：支持 `noop_with_empty_axes`，并按 opset 18 的 axes 来源优先级处理（axes 输入优先于属性）。
+  - `Reshape`：支持 `allowzero`（opset 14+；`allowzero=1` 时 0 作为显式零维，0 与 -1 同用时保留 -1 为未知维；旧版本忽略）。
+  - `Split`：支持 opset 18 的 `num_outputs`。
+  - `LayerNormalization`：支持多输出 `Mean` / `InvStdDev`；`stash_type != 1` 明确报错。
+- **第三批**：
+  - `Resize` 18：`axes` 属性、`keep_aspect_ratio_policy`（`stretch` / `not_larger` / `not_smaller`）、`antialias`（`linear` / `cubic`）、非 4D 可分离插值、v10/11/17/18 版本边界、未支持模式显式报错。
+  - `Split`：`split` 输入校验与 `num_outputs` 互斥。
+  - `Cast`：新增 `UINT8` 目标、`float64 → int8`、bool 源归一化。
+- `analysis` 中对应 warning 已移除；仍有 Resize 等剩余 warning。
+- 测试：`internal/ops/opset18_semantics_test.go`、`internal/analysis/reshape_allowzero_test.go`、`internal/ops/resize18_test.go`、`internal/ops/split_cast_p1_test.go`。
+- 剩余 P1：Resize `exclude_outside` / `tf_crop_and_resize` / `half_pixel_symmetric`、Cast f16/bf16/uint16 等、LayerNorm f16/f64、Split `num_outputs > axis size`、版本化注册/矩阵等。
 
 ## 纯 Go TTS / STT 包
 
@@ -313,15 +319,15 @@ func main() {
 
 端到端验证（零噪声，本机 4 vCPU；外部验证，不是仓库自动测试）：
 
-| 文本 | 样本数 | 优化前 | 默认构建 | SIMD（`GOEXPERIMENT=simd`） | 与 ORT 参考对比（maxAbs） |
-|---|---:|---:|---:|---:|---|
-| `。` | 11264 | 11.7s | 1.50s | 0.70s | 短文本 ~1e-7 |
-| `a。` | 13312 | 13.8s | 1.61s | 0.79s | 短文本 ~1e-7 |
-| `你好世界。`（v00） | 45056 | 47.4s | 5.29s | 2.44s | 默认 8.77e-6 / SIMD 1.09e-5 |
+| 文本 | 样本数 | 优化前 | 阶段一默认 / SIMD | 当前默认 | 当前 SIMD | 与 ORT 参考（maxAbs） |
+|---|---:|---:|---:|---:|---:|---|
+| `。` | 11264 | 11.7s | 1.50s / 0.70s | **1.14s** | **0.346s** | 约 7.5e-8 / 1.0e-7 |
+| `a。` | 13312 | 13.8s | 1.61s / 0.79s | **1.24s** | **0.346s** | 短文本约 1e-7 |
+| `你好世界。`（v00） | 45056 | 47.4s | 5.29s / 2.44s | **3.81s** | **0.977s** | 默认 8.77e-6 / SIMD 1.09e-5 |
 
-> 说明：优化来自 3-D `conv1d` float32 路径改为 im2col + 现有 GEMM（默认构建约 9x，SIMD 再约 2x）；SIMD 仅 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA 时启用。极短文本 `。` / `a。` 会触发 MeloTTS 图中的 **Pad 负 padding（裁剪）**，已修复（见“新增算子与行为变更”）。包内提供门控 smoke test：`MELOTTS_E2E=1` 时 `TestSynthesizeShortTextSmoke` 合成 `。` 并校验 11264 样本（默认 Skip）。
+> 说明：阶段一优化为 3-D `conv1d` float32 路径改为 im2col + 现有 GEMM（默认约 9x，SIMD 再约 2x）；当前新增 `ConvTranspose1d` GEMM + col2im（`UseConvTransposeGEMM` 门控）与 depthwise conv1d 直接内核（`UseDepthwiseKernel` 门控，失败/关闭回退 im2col+GEMM）。SIMD 仅 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA 时启用。相对最初默认，v00 当前默认约 **12.4x**、SIMD 约 **48x**；本机 SIMD v00 约 0.977s / 1.02s 音频（RTF≈0.96，接近实时），默认约 3.7x 音频时长。极短文本 `。` / `a。` 会触发 MeloTTS 图中的 **Pad 负 padding（裁剪）**，已修复（见“新增算子与行为变更”）。包内提供门控 smoke test：`MELOTTS_E2E=1` 时 `TestSynthesizeShortTextSmoke` 合成 `。` 并校验 11264 样本（默认 Skip）。
 
-- **性能风险**：当前 v00 `你好世界。` 为默认 5.29s（RTF≈5.2）/ SIMD 2.44s（RTF≈2.4），仍非实时；剩余热点包括 `ConvTranspose` 1-D、depthwise、elementwise/activation、norm/attention；**N150 未实测**。**当前不能作为实时 TTS 替代现网服务**，性能优化仍在后续工作中。
+- **性能风险**：本机 v00 默认 3.81s（约为音频时长 3.7x）/ SIMD 0.977s（RTF≈0.96），SIMD 接近实时但**未在 N150 实测**；剩余热点（SIMD profile）：GEMM 微内核约 43%、memmove 约 13%、`BroadcastFloat32x8` 约 11%、StoreSlice 约 6.4%、elementwise/Pad 约 5–8%，FusedConv epilogue 很小，LayerNorm/Softmax 占比小；下一步优化微内核/数据布局与 elementwise，而不是继续扩算子。**仍不能宣称可替代线上服务**。
 
 ### `stt/sensevoice`：SenseVoice 纯 Go STT
 
@@ -362,10 +368,19 @@ func main() {
 ```
 
 - 已验证：fbank/LFR/CMVN/CTC 全部为纯 Go，fp32 与 int8 均可推理；已用 2 s / 5.6 s 等向量与 ORT 对照。默认 `Language=auto`、`ITN=false` 与现网 FunASR 对齐（`ITN=true` 为按次覆盖）。
-- **性能/内存风险**：长音频 42 s 单段峰值内存约 9.7 GB（int8 约 9.8 GB）；**N150（8 GB）必须先用 VAD 切段到 ≤10–15 s（建议 ≤10 s）并串行处理**；13.6 s 等更长音频在 N150 上未实测。包内不含 VAD、重采样、流式/取消与 HTTP 服务。
+
+#### 长音频（`stt/vad` + `LongTranscriber`，已落地）
+
+- `stt/vad`：纯 Go Silero VAD v5（2.2 MB 模型；每帧概率与 ORT 一致）+ 自适应 RMS 能量回退。默认 `MaxSegmentSeconds=10`（允许 2–15）、`VADThreshold=0.5`、`MergeGapSeconds=1.0`、`PadSeconds=0.25`；短音频（≤10 s）原样单段、不跑 VAD；`Disabled` / 服务 `-vad=false` 可关闭；长静音跳过、无 overlap。模型不在仓库，需放到 `<sensevoice-dir>/vad/silero_vad.onnx`（MIT，2.2 MB），自动发现 `<sensevoice-dir>/vad` 或父目录 `vad/`。完整说明见 [stt/vad/README.md](stt/vad/README.md)。
+- `stt/sensevoice` 长音频 API：`NewLongTranscriber(rec, vad.Config)` → `LongTranscriber.Transcribe` / `TranscribeInt16`，返回 `LongResult{Result, Segments, Segmented}`。短音频（≤10 s）或关闭分段时结果与直接 `Transcribe` 完全一致；长文本智能拼接、`Tokens` 顺序拼接、时间戳为段起点 + 段内偏移（边界精度约 60 ms）；纯静音长音频返回空文本且不调用 ASR。
+- `cmd/voice-api`：`-vad`（默认 true）、`-vad-model`、`-vad-max-seconds`（默认 10，范围 2–15）；自动发现 `<sensevoice-dir>/vad` 或父目录；显式 VAD 路径不存在启动报错；找不到则能量回退。
+- `cmd/wyoming-bridge`：`-asr-vad`（默认 true）、`-vad-model`、`-vad-max-seconds`（默认 10）；go ASR 走 `LongTranscriber`；显式 VAD 路径不存在默认回退能量并记日志；HTTP 默认路径未变。
+- **实测（本机串行 int8，`GOMEMLIMIT=3GiB`）**：13.6 s 分 2 段 = 13.96 s / 峰值 **2.68 GB**，文本逐字一致；42 s 分 5 段 = **40.87 s** / 峰值 **2.98 GB**（整段 int8 9.78 GB / fp32 9.70 GB；本次未跑 fp32 42 s）；42 s 经 voice-api 40.62 s / 2.96 GB、bridge 40.81 s / 2.98 GB，文本 3× 逐字一致；2 s 行为/测试不变（`开饭时间`，约 1.09 GB）。VAD 模型缺失/失败自动能量回退（13.6 s 回退逐字一致）。性能与内存详见 [stt/sensevoice/PERF.md](stt/sensevoice/PERF.md)。
+- **已知风险**：分段边界可能带来个别词/空格差异；N150 预计慢 2–3 倍；`sr` shape `[1]` 时本仓库 `Equal`/`If` 行为与 ORT 有差异，本包用标量 `sr` 规避（潜在运行时 bug 待查）；长音频仍依赖 int8 + VAD + 内存限制（`GOMEMLIMIT` 为软限制，建议 MemoryHigh/MemoryMax 兜底）；**均未在 N150 实测**。
+- 包内仍不含重采样/混音、流式/取消与 HTTP 服务（HTTP 服务见 `cmd/voice-api`）；直接调用 `Recognizer.Transcribe` 仍是整段推理，不会自动分段。
 
 > [!WARNING]
-> **性能与部署风险：** 上述 TTS/STT 运行时目前适合离线、短句或异步验证，**尚不能替代线上 TTS/STT 服务**。MeloTTS 本机 4 vCPU v00 为默认 5.29s（RTF≈5.2）/ SIMD 2.44s（RTF≈2.4），仍非实时；SenseVoice 长音频（42 s）单段约 9.7 GB，N150（8 GB）必须 VAD 切段（≤10–15 s）；两者均**尚未在 N150 上实测**（N150 上构建/运行需要 Go 1.26+）。`cmd/wyoming-bridge` 默认仍为 HTTP 后端；N150 部署、性能优化、VAD/分段服务化与完整单二进制（ffmpeg/非 WAV 上传等）是后续工作。
+> **性能与部署风险：** 上述 TTS/STT 运行时**尚不能替代线上 TTS/STT 服务**。MeloTTS 本机 4 vCPU v00 当前默认 3.81s / SIMD 0.977s（SIMD RTF≈0.96，本机接近实时；默认约 3.7x 音频时长）；SenseVoice 长音频默认经 `stt/vad` + `LongTranscriber` 分段（≤10 s），42 s int8 本机约 40.87s / 峰值约 2.98 GB；若关闭 VAD 或直接用 `Recognizer.Transcribe` 整段 42 s，约 9.7–9.8 GB（N150 8 GB 必 OOM）。TTS/STT 与 VAD 均**尚未在 N150 上实测**（N150 上构建/运行需要 Go 1.26+；N150 当前系统 Go 为 1.24.4）。`cmd/wyoming-bridge` 默认仍为 HTTP 后端；N150 部署与预览实测、性能优化、分段生产化与完整单二进制（ffmpeg/非 WAV 上传等）是后续工作。
 
 ## 语音服务接入：`cmd/voice-api` 与 `cmd/wyoming-bridge`
 
@@ -376,7 +391,7 @@ func main() {
 完整 flags、请求语义、错误码与 N150 风险见 [cmd/voice-api/README.md](cmd/voice-api/README.md)。
 
 - 单进程 HTTP 服务：`POST /v1/audio/speech`（`audio/wav`）、`POST /v1/audio/speech/stream`（raw PCM s16le + `X-Audio-*` 头）、`POST /v1/audio/transcriptions`（16 kHz mono 16-bit PCM WAV → `{"text":...}`）、`GET /health`。
-- 默认懒加载（首次请求才加载模型）；TTS 走 `tts/melotts`、ASR 走 `stt/sensevoice`；纯 Go 接收后端，不依赖 Python。
+- 默认懒加载（首次请求才加载模型）；TTS 走 `tts/melotts`、ASR 走 `stt/sensevoice`；长音频默认经 `stt/vad` + `LongTranscriber` 分段（`-vad` 默认 true、`-vad-model` 空=自动发现 `<sensevoice-dir>/vad` 或父目录、`-vad-max-seconds` 默认 10 且校验 2–15）；显式 VAD 路径不存在启动报错，自动发现不到则能量回退；纯 Go 接收后端，不依赖 Python。
 - 本机启动示例（模型目录如前述）：
 
 ```bash
@@ -395,7 +410,7 @@ go run ./cmd/voice-api \
 完整说明与限制见 [cmd/wyoming-bridge/README.md](cmd/wyoming-bridge/README.md)。
 
 - 把现有 Web/Wyoming bridge 以新目录纳入 fork，`web/index.html` 通过 `//go:embed` 内嵌；默认 `-tts-backend=http -asr-backend=http`，**保持现网 HTTP 后端行为**（不加载模型）。
-- `-tts-backend=go` / `-asr-backend=go` 可直接进程内调用 `tts/melotts` / `stt/sensevoice`；`go build ./cmd/wyoming-bridge` 得到单二进制（Web UI + Wyoming + 进程内模型；模型权重外置）。
+- `-tts-backend=go` / `-asr-backend=go` 可直接进程内调用 `tts/melotts` / `stt/sensevoice`；go ASR 默认启用长音频分段（`-asr-vad` 默认 true、`-vad-model`、`-vad-max-seconds` 默认 10），走 `LongTranscriber`；显式 VAD 路径不存在默认回退能量并记日志，HTTP 默认路径未变；`go build ./cmd/wyoming-bridge` 得到单二进制（Web UI + Wyoming + 进程内模型；模型权重外置）。
 - 与旧 bridge 的关系：该目录是现有 bridge 的 fork 内整理/原型，**未改动现有 `/root/n150/wyoming-bridge` 与 N150 环境**；默认仍走 HTTP 后端，go 后端为可选。
 - 本机示例（同时启用进程内 TTS 与 ASR；内存有限时建议只开一个）：
 
@@ -410,11 +425,17 @@ GOMEMLIMIT=2GiB ./wyoming-bridge \
   -settings-file /tmp/wb-go-both.json
 ```
 
-- N150 默认模型目录（`cmd/wyoming-bridge` 的 `-melotts-dir` / `-sensevoice-dir` 默认值）：`/opt/light-tts/models/vits-melo-tts-zh_en` 与 `/opt/asr-go/models/sensevoice`；**尚未部署/验证**。SenseVoice 在 N150 需另行复制模型目录。
-- 本机开发副本实测（非 N150）：纯 Go TTS `。` 整段 2.31s / 流式 2.19s、约 880MB；ASR int8 2s `开饭时间` 2.88s、约 1082MB。
-- 已知限制：非 WAV 上传（如 mp3/m4a/44.1k/立体声）在 UI 中仍走 ffmpeg；go ASR 只接受 16 kHz mono 16-bit；无 VAD/分段；TTS 与 ASR 同进程内存叠加，8GB 机器需谨慎。
+- N150 默认模型目录（`cmd/wyoming-bridge` 的 `-melotts-dir` / `-sensevoice-dir` 默认值）：`/opt/light-tts/models/vits-melo-tts-zh_en` 与 `/opt/asr-go/models/sensevoice`；**尚未部署/验证**。SenseVoice 在 N150 需另行复制模型目录；`silero_vad.onnx`（2.2 MB，MIT）需复制到模型目录 `vad/` 或父目录 `vad/`（自动发现，缺失时回退能量分段）。
+- 本机开发副本**双 go 后端联合烟测**（非 N150）：TTS `。` 整段 1.48s / 流式 1.47s、ASR 2s 2.07s，测试进程峰值约 2.3GB；二进制 + Web API 约 1.9GB。
+- 已知限制：非 WAV 上传（如 mp3/m4a/44.1k/立体声）在 UI 中仍走 ffmpeg；go ASR 只接受 16 kHz mono 16-bit；超长音频依赖 VAD 分段（默认开启，单段 ≤10s）；TTS 与 ASR 同进程内存叠加，8GB 机器需谨慎。
 
-> **两种接入方式的关系**：`cmd/voice-api` 是独立的 OpenAI 兼容语音 HTTP 服务（可单独使用，也可作为 bridge 的 HTTP 后端）；`cmd/wyoming-bridge` 把 Web UI + Wyoming + 可选进程内纯 Go 后端合到单二进制。**完整单二进制仍需解决 ffmpeg/非 WAV 上传、性能、VAD/分段与 N150 部署**；当前默认仍为 HTTP 后端，尚未替代线上 TTS/STT 服务。
+#### N150 部署准备（未执行）
+
+- `cmd/wyoming-bridge/deploy/` 提供 N150 预览/切换服务文件（`wyoming-bridge-http.service`、`wyoming-bridge-go-preview.service`、`wyoming-bridge-go.service`）、模型 sha256 清单（`tts-models.sha256`、`asr-models.sha256`）与 [deploy/README.md](cmd/wyoming-bridge/deploy/README.md)（目标布局、构建、模型上传、预览、切换与回滚步骤）；注意该文件部分 VAD/模型与 TTS 性能说明可能仍按旧阶段编写，最新状态以本 README 与包内 README 为准。
+- N150 只读核查事实（截至本次更新）：系统 Go **1.24.4**、8GB 内存（约 6.7GB avail）、根盘 3.5G free、**无 SenseVoice ONNX 模型**、MeloTTS 模型已有；**尚未上传模型/二进制、未部署**。N150 系统 Go 1.24.4 不满足 Go 1.26+ 要求，需交叉编译或并排安装 Go 1.26+（见 deploy README）。
+- **下一步：N150 预览实测（不切生产）**；仅在验收通过后才考虑生产切换。当前默认仍为 HTTP 后端，未改动现有 `/root/n150/wyoming-bridge` 与 N150 环境。
+
+> **两种接入方式的关系**：`cmd/voice-api` 是独立的 OpenAI 兼容语音 HTTP 服务（可单独使用，也可作为 bridge 的 HTTP 后端）；`cmd/wyoming-bridge` 把 Web UI + Wyoming + 可选进程内纯 Go 后端合到单二进制。**完整单二进制仍需解决 ffmpeg/非 WAV 上传、性能、N150 部署与生产验收（VAD/分段已内置，仍需 N150 实测与生产化）**；当前默认仍为 HTTP 后端，尚未替代线上 TTS/STT 服务。
 
 ## 架构
 
@@ -492,22 +513,22 @@ sess, _ := onnx.NewSessionWithOptions(modelBytes,
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `UseTiledGEMM` | true | Mc=128/Nc=192/Kc=128 的 tiled GEMM + microKernel4x8 + B 面板打包 |
-| `UseDepthwiseKernel` | true | depthwise 直接内核（3×3 特化 + 任意 K×K、通道并行） |
+| `UseDepthwiseKernel` | true | depthwise 直接内核（2-D 3×3 特化 + 任意 K×K、通道并行；3-D conv1d depthwise 直接内核）；conv1d 路径关闭或内核不适用时回退 im2col+GEMM |
 | `Use1x1FastPath` | true | 1×1 Conv 跳过 im2col |
-| `UseConvTransposeGEMM` | true | ConvTranspose 的 GEMM 化 |
+| `UseConvTransposeGEMM` | true | ConvTranspose 1-D 的 GEMM + col2im（支持 stride / dilation / 正负 pad / `output_padding` / `output_shape` / group / bias）；关闭时回退标量散射实现 |
 | `UsePoolFastPath` | true | MaxPool 2×2s1/s2 / 3×3s2 特化 |
 | `UseFastErf` | true | 用于 FastGELU 的多项式近似 erf |
 | `UseParallelConv` | true | 大尺寸 Conv 的 goroutine 并行化（按 strip 动态分配） |
 | `UseParallelOps` | true | Conv 以外算子（MaxPool / MatMul / 激活 / Resize / ReduceMean）的 goroutine 并行化 |
 | `UseReduceFastPath` | true | ReduceMean 末尾连续轴的 fast path（GAP / LayerNorm 形状） |
 | `UseWinograd` | true | 3×3 stride1 稠密卷积的 Winograd F(2×2,3×3)（FLOP 为直接法的 1/2.25；舍入结果与直接法不同） |
-| `UseSIMD` | true | **（P0 + conv1d 热路径已优化；P1 / 完整接线待做）** float32 GEMM 的 AVX2+FMA SIMD 微内核（`internal/ops/gemm_f32_simd_amd64.go`、`gemm_packed_simd_amd64.go` 等）；仅 `GOEXPERIMENT=simd` 构建 + amd64 + AVX2/FMA 时启用（受本开关控制），默认构建为纯 Go 标量（`conv1d` float32 路径默认 im2col+GEMM 已约 9x，SIMD 再约 2x）。当前仅覆盖 P0 GEMM / conv1d 热路径，通用 tiled / `FusedMatMul` 等尚未完全接线；N150 未实测 |
+| `UseSIMD` | true | **（P0 + conv1d / ConvTranspose1d / depthwise 热路径已优化；P1 / 完整接线待做）** float32 GEMM 的 AVX2+FMA SIMD 微内核（`internal/ops/gemm_f32_simd_amd64.go`、`gemm_packed_simd_amd64.go` 等）；仅 `GOEXPERIMENT=simd` 构建 + amd64 + AVX2/FMA 时启用（受本开关控制），默认构建为纯 Go 标量（conv1d 默认 im2col+GEMM 约 9x、SIMD 再约 2x；MeloTTS v00 当前默认 3.81s / SIMD 0.977s，本机）。当前仅覆盖 P0 GEMM 与上述 conv 热路径，通用 tiled / `FusedMatMul` 等尚未完全接线；N150 未实测 |
 | `MaxThreads` | 0 | 最大 goroutine 并行数（0 = `runtime.GOMAXPROCS`） |
 
 大型 MaxPool / MatMul / 激活等算子的并行化由 `UseParallelOps` 控制，并行度由 `MaxThreads` 控制。
 
 > [!NOTE]
-> SIMD 当前状态为 **P0 + conv1d 热路径已优化、P1 / 完整接线待做**：只有使用 `GOEXPERIMENT=simd` 构建、平台为 amd64 且 CPU 支持 AVX2/FMA 时才可能启用 SIMD 内核；默认构建始终为纯 Go 标量实现，但 `conv1d` float32 路径已改为 im2col + 现有 GEMM，默认构建即约 9x，SIMD 再约 2x。当前仍只覆盖 P0 GEMM / conv1d 热路径，通用 tiled / `FusedMatMul` 等尚未完全接线，且 N150 未实测；不应将其视为全部完成或据此推断 N150 性能。
+> SIMD 当前状态为 **P0 + conv1d / ConvTranspose1d / depthwise 热路径已优化、P1 / 完整接线待做**：只有使用 `GOEXPERIMENT=simd` 构建、平台为 amd64 且 CPU 支持 AVX2/FMA 时才可能启用 SIMD 内核；默认构建始终为纯 Go 标量实现，但 conv1d 已改为 im2col + 现有 GEMM、ConvTranspose1d 已改为 GEMM + col2im、depthwise conv1d 已用直接内核。当前 MeloTTS v00 本机为默认 3.81s / SIMD 0.977s（SIMD RTF≈0.96，接近实时）；剩余热点（SIMD profile）为 GEMM 微内核约 43%、memmove 约 13%、`BroadcastFloat32x8` 约 11%、StoreSlice 约 6.4%、elementwise/Pad 约 5–8% 等，下一步是微内核/数据布局与 elementwise，而不是继续扩算子。通用 tiled / `FusedMatMul` 等尚未完全接线，且 N150 未实测；不应将其视为全部完成或据此推断 N150 性能。
 
 ## 性能分析
 
@@ -563,7 +584,7 @@ go test -v -timeout 0 ./...
 
 > 说明：测试会读取 `testdata/` 下生成的测试用例，CI 中也是先生成测试数据再执行测试；首次运行完整测试前，建议先完成下一节的“测试与数据生成（含 random 模型）”步骤。
 >
-> 最新验证（本次更新）：`MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 全绿（含 `cmd/voice-api`、`cmd/wyoming-bridge` 回归测试、`stt/sensevoice` 约 40s；`tts/melotts` 前端测试需设置 `MELOTTS_MODEL_DIR`，未设置时 Skip；TTS 模型 smoke test 默认 Skip，需 `MELOTTS_E2E=1`），`go vet ./...` 通过，`go build ./...` 通过；`GOEXPERIMENT=simd go test ./internal/ops ./onnx ./tts/melotts` 通过；`git diff --check` 干净。完整的 TTS/STT 模型推理测试耗时且占用较多内存；机器内存紧张时请按包内 README 使用轻量测试命令，不要并发运行大模型测试。
+> 最新验证（本次更新）：`MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 全绿（含 `stt/vad`、`cmd/voice-api`、`cmd/wyoming-bridge` 回归测试、STT 约 38.6s；`tts/melotts` 前端测试需设置 `MELOTTS_MODEL_DIR`，未设置时 Skip；TTS 模型 smoke test 默认 Skip，需 `MELOTTS_E2E=1`）；`go vet ./...`、`go build ./...` 本轮复核通过；`git diff --check` 干净。`GOEXPERIMENT=simd` 定向测试（`go test ./internal/ops ./onnx ./tts/melotts ./stt/vad ./cmd/voice-api/... ./cmd/wyoming-bridge`）已通过。完整的 TTS/STT 模型推理测试耗时且占用较多内存；机器内存紧张时请按包内 README 使用轻量测试命令，不要并发运行大模型测试。
 
 ### 测试与数据生成（含 random 模型）
 
@@ -593,7 +614,13 @@ python testdata/generate_test_models.py
 | `internal/ops/conv1d_fastpath_test.go` | 3-D `conv1d` float32 快速路径（im2col+GEMM）在默认/关闭 SIMD/关闭 tiled/关闭并行配置下的一致性与非 float32 回退 |
 | `internal/ops/opset18_semantics_test.go` | Pad 18 `axes`、Reduce `noop_with_empty_axes` / axes 优先级、Reshape `allowzero`、Split 18 `num_outputs`、LayerNormalization 多输出 |
 | `internal/analysis/reshape_allowzero_test.go` | Reshape `allowzero` 的形状推断 |
-| `cmd/voice-api/*_test.go`；`cmd/wyoming-bridge/*_test.go` | OpenAI 兼容语音 API 与单二进制 bridge 的回归测试（默认不加载模型；模型 smoke 门控 Skip） |
+| `internal/ops/conv1d_depthwise_test.go` | depthwise conv1d 直接内核与关闭/回退路径一致性 |
+| `internal/ops/conv_transpose_1d_fastpath_test.go` | ConvTranspose1d GEMM+col2im 快速路径的一致性与非 float32 回退 |
+| `internal/ops/resize18_test.go` | Resize 18 `axes`、`keep_aspect_ratio_policy`、`antialias`、非 4D 可分离插值、版本边界与错误路径 |
+| `internal/ops/split_cast_p1_test.go` | Split `split` 输入校验 / 与 `num_outputs` 互斥；Cast `UINT8` 目标、`float64 → int8`、bool 源归一化 |
+| `stt/vad/vad_test.go` | VAD 配置校验、模型自动发现、短音频旁路/Disabled、能量分段、静音 0 段、分段不变量、Silero 概率与 ORT golden 对照、真实语音/回退 |
+| `stt/sensevoice/long_test.go` | `LongTranscriber` 短音频旁路、Disabled、分段聚合、纯静音、错误/空音频、Int16、文本拼接与真实长音频（`TestLongAudioReal`） |
+| `cmd/voice-api/*_test.go`；`cmd/wyoming-bridge/*_test.go`；`cmd/wyoming-bridge/go_asr_long_test.go` | OpenAI 兼容语音 API、单二进制 bridge 与 go ASR 长音频的回归测试（默认不加载模型；模型 smoke 门控 Skip） |
 
 示例运行命令（可按需选择）：
 
@@ -621,10 +648,11 @@ MELOTTS_MODEL_DIR=/path/to/vits-melo-tts-zh_en MELOTTS_E2E=1 \
   go test -v ./tts/melotts -run TestSynthesizeShortTextSmoke
 ```
 
-STT 测试（模型/音频缺失时相关测试自动 Skip；可用 `SENSEVOICE_MODEL_DIR`、`SENSEVOICE_AUDIO_DIR` 覆盖默认路径；模型集成测试约 40s、内存占用较大）：
+STT 测试（模型/音频缺失时相关测试自动 Skip；可用 `SENSEVOICE_MODEL_DIR`、`SENSEVOICE_AUDIO_DIR` 覆盖默认路径；模型集成测试约 38.6s、内存占用较大）：
 
 ```bash
 go test -v ./stt/sensevoice
+go test -v ./stt/vad -count=1   # 含真实 Silero 对照时需模型/音频；否则相关测试 Skip
 ```
 
 `cmd/voice-api` 与 `cmd/wyoming-bridge` 的默认回归测试不加载模型（真实模型 smoke 默认 Skip）；可在根目录运行：

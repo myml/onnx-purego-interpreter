@@ -1,0 +1,5 @@
+# 目标：/opt/asr-go/models/sensevoice/（int8 必需；来源见 deploy/README.md）
+# 校验：cd /opt/asr-go/models/sensevoice && sha256sum -c /opt/light-tts/wyoming-bridge-purego/deploy/asr-models.sha256
+c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51  model.int8.onnx
+f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc  tokens.txt
+f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31  vad/silero_vad.onnx

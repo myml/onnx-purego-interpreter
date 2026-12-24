@@ -1,0 +1,48 @@
+# N150 纯 Go 候选 unit：同一进程内加载 MeloTTS + SenseVoice int8，提供 Wyoming + Web UI。
+# 仅作为切割后的候选 unit；未在 N150 实测/验收前不要启用为生产。
+# 安装到 /etc/systemd/system/wyoming-bridge.service（先备份原 unit）后 daemon-reload/restart。
+[Unit]
+Description=Wyoming Bridge (pure Go MeloTTS + SenseVoice int8)
+Documentation=file:/opt/light-tts/wyoming-bridge-purego/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# 示例默认 root；若现网 unit 有 User=，请保持一致并确保模型目录只读可读、settings 可写。
+WorkingDirectory=/opt/light-tts/wyoming-bridge-purego
+ExecStart=/opt/light-tts/wyoming-bridge-purego/wyoming-bridge \
+  -listen 0.0.0.0:10300 \
+  -ui-listen 0.0.0.0:7860 \
+  -tts-backend=go \
+  -asr-backend=go \
+  -asr-model=int8 \
+  -melotts-dir=/opt/light-tts/models/vits-melo-tts-zh_en \
+  -sensevoice-dir=/opt/asr-go/models/sensevoice \
+  -settings-file=/var/lib/wyoming-bridge/settings.json
+# GOMEMLIMIT 是软限制；真正的硬上限由 MemoryHigh/MemoryMax cgroup 兜底。
+# 3GiB 适用于短句/2s ASR 级别；长 ASR 必须上游 VAD/切段（见 deploy/README.md）。
+Environment=GOMEMLIMIT=3GiB
+Environment=GOMAXPROCS=4
+Environment=GOGC=100
+StateDirectory=wyoming-bridge
+ReadWritePaths=/var/lib/wyoming-bridge
+ReadOnlyPaths=-/opt/light-tts/models -/opt/asr-go/models
+# 8GB N150：先留出系统/回滚用 Python 服务的余量；若调整需重新实测。
+MemoryHigh=5G
+MemoryMax=6G
+MemorySwapMax=512M
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGTERM
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

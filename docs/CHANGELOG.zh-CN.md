@@ -2,7 +2,58 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 部署与实测、TTS/STT 性能优化、VAD/分段服务化、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+> 说明：路线图中尚未完成的项目（N150 部署与预览实测、TTS/STT 性能优化（剩余热点）、长音频分段生产化与 N150 实测、完整单二进制（ffmpeg/非 WAV 上传等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。
+
+## 2026-12-24（第三阶段收尾：TTS 性能、ASR VAD/长音频、opset 18 第三批、N150 部署准备）
+
+### TTS 最新性能（替换阶段一当前值；旧值为阶段记录）
+
+- 新优化：`ConvTranspose1d` 改用 GEMM + col2im（支持 stride / dilation / 正负 pad / `output_padding` / `output_shape` / group / bias；`UseConvTransposeGEMM` 门控，关闭回退标量散射）；depthwise conv1d 增加直接内核（`UseDepthwiseKernel` 门控，失败/关闭回退 im2col+GEMM）。
+- 实测（本机 4 vCPU，与 ORT 零噪声）：
+  - v00 `你好世界。`：优化前 47.4s → 阶段一默认 5.29s / SIMD 2.44s → 当前默认 **3.81s** / SIMD **0.977s**（45056 样本；maxAbs 8.77e-6 / 1.09e-5）。
+  - `。`：11.7s → 1.50s / 0.70s → 当前 **1.14s** / **0.346s**（maxAbs 约 7.5e-8 / 1.0e-7）。
+  - `a。`：13.8s → 1.61s / 0.79s → 当前 **1.24s** / **0.346s**。
+  - 相对最初默认，v00 当前默认约 **12.4x**、SIMD 约 **48x**。
+- 本机 SIMD v00 约 0.977s / 1.02s 音频（RTF≈0.96，接近实时）；默认构建约 3.7x 音频时长。**N150 未实测，仍不能宣称可替代线上。**
+- 剩余热点（SIMD profile）：GEMM 微内核约 43%、memmove 约 13%、`BroadcastFloat32x8` 约 11%、StoreSlice 约 6.4%、elementwise/Pad 约 5–8%；FusedConv epilogue 很小，LayerNorm/Softmax 占比小。下一步是微内核/数据布局与 elementwise，而不是继续扩算子。
+- `tts/melotts/README.md` 性能表已更新为当前值（保留阶段一与优化前数据）。
+
+### ASR VAD / 长音频（已落地）
+
+- 新增 `stt/vad`：纯 Go Silero VAD v5（2.2 MB 模型；每帧概率与 ORT 一致）+ 能量/自适应 RMS 回退；默认 `MaxSegmentSeconds=10`、阈值 0.5、merge gap 1.0s、pad 0.25s；短音频 ≤10 s 原样单段、不跑 VAD；`Disabled` / `-vad=false` 可关；长静音跳过；无 overlap。
+- `stt/sensevoice` 新增长音频 API：`NewLongTranscriber`、`LongTranscriber.Transcribe` / `TranscribeInt16`、`LongResult{Result, Segments, Segmented}`；短音频/关闭分段结果与直接 `Transcribe` 完全一致；长文本智能拼接、`Tokens` 顺序拼接、时间戳为段起点 + 段内偏移（边界精度约 60 ms）；纯静音返回空文本。
+- `cmd/voice-api`：`-vad`（默认 true）、`-vad-model`、`-vad-max-seconds`（默认 10，范围 2–15 校验）；自动发现 `<sensevoice-dir>/vad` 或父目录；显式 VAD 路径不存在启动报错；找不到则能量回退。
+- `cmd/wyoming-bridge`：`-asr-vad`（默认 true）、`-vad-model`、`-vad-max-seconds`（默认 10）；go ASR 走 `LongTranscriber`；显式 VAD 路径不存在默认回退能量并记日志；HTTP 默认路径未变。
+- 实测（本机串行 int8，`GOMEMLIMIT=3GiB`）：13.6 s 分 2 段 = 13.96 s / 峰值 **2.68 GB**，文本逐字一致；42 s 分 5 段 = **40.87 s** / 峰值 **2.98 GB**（整段 int8 9.78 GB / fp32 9.70 GB；本次未跑 fp32 42 s）；42 s 经 voice-api 40.62 s / 2.96 GB、bridge 40.81 s / 2.98 GB，文本 3× 逐字一致；2 s 行为/测试不变（`开饭时间`，约 1.09 GB）。VAD 模型缺失/失败自动能量回退（13.6 s 回退逐字一致）；Silero 模型不在仓库，需放到 `<sensevoice-dir>/vad/silero_vad.onnx`（MIT，2.2 MB）。
+- 已知风险：分段边界可能个别词/空格差异；N150 预计慢 2–3 倍；`sr` shape `[1]` 在本仓库 `Equal`/`If` 行为与 ORT 有差异，本包用标量 `sr` 规避（潜在运行时 bug 待查）；长音频仍依赖 int8 + VAD + 内存限制；未在 N150 实测。`stt/sensevoice/PERF.md` 已由 ASR 工作更新（本条目不重复其全文）。
+
+### opset 18 第三批 P1（已落地）
+
+- `Resize` 18：`axes` 属性、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、非 4D 可分离插值、v10/11/17/18 版本边界、对未支持模式显式报错。
+- `Split`：`split` 输入校验与 `num_outputs` 互斥。
+- `Cast`：新增 `UINT8` 目标、`f64 → int8`、bool 源归一化。
+- 测试：`internal/ops/resize18_test.go`、`internal/ops/split_cast_p1_test.go`。
+- 剩余：`Resize` `exclude_outside` / `tf_crop_and_resize` / `half_pixel_symmetric`、`Cast` f16/bf16/uint16 等、`LayerNorm` f16/f64、`Split` `num_outputs > axis size`、版本化注册/矩阵等。
+
+### 单二进制 / N150 部署准备
+
+- `cmd/wyoming-bridge` 双 go 后端联合烟测（本机）：TTS `。` 1.48s、流式 1.47s、ASR 2s 2.07s，进程峰值约 2.3GB；二进制 + Web API 约 1.9GB。
+- `cmd/wyoming-bridge/deploy/` 新增 N150 预览/切换服务文件（`wyoming-bridge-http.service`、`wyoming-bridge-go-preview.service`、`wyoming-bridge-go.service`）、模型 sha256（`tts-models.sha256`、`asr-models.sha256`）与 `deploy/README.md`；**未在 N150 执行**。
+- N150 只读核查事实：Go 1.24.4、8GB（约 6.7GB avail）、根盘 3.5G free、无 SenseVoice ONNX 模型、MeloTTS 模型已有；尚未上传模型/二进制、未部署；`cmd/wyoming-bridge` 默认仍为 HTTP 后端，未改动现有 `/root/n150/wyoming-bridge` 与 N150 环境。下一步是 **N150 预览实测（不切生产）**。
+
+### 验证
+
+- `MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...`：全绿（含 `stt/vad`、`cmd/voice-api`、`cmd/wyoming-bridge`、STT 约 38.6s；由 lead 执行）。
+- `go vet ./...`、`go build ./...`：本次文档更新时复核通过。
+- `git diff --check`：干净。
+- `GOEXPERIMENT=simd go test ./internal/ops ./onnx ./tts/melotts`：待维护者随后补跑，本文档更新时尚未记录结果。
+
+### 文档
+
+- `README.md`：更新 TTS 当前性能与剩余热点、SIMD 状态、ASR VAD/长音频、opset 18 第三批、N150 部署准备与测试段；继续明确尚未部署/未替代线上。
+- `Operators.md`：更新 Conv、ConvTranspose、Resize、Split、Cast 备注；统计数字不变。
+- `tts/melotts/README.md`：性能表更新为当前值（保留阶段一与优化前数据）。
+- `docs/CHANGELOG.zh-CN.md`：追加本条目。
 
 ## 2026-12-24（第二阶段收尾：conv1d 优化、opset 18 P1、语音服务接入原型）
 

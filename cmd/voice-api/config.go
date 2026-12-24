@@ -23,6 +23,11 @@ type config struct {
 	EnableTTS        bool
 	EnableASR        bool
 	Preload          bool
+
+	// 长音频分段（ASR）：默认启用；短音频（≤ VADMaxSeconds）原样单段；见 stt/vad、stt/sensevoice。
+	VADEnabled    bool
+	VADModelPath  string
+	VADMaxSeconds float64
 }
 
 // defaultConfig 返回默认配置：两个后端都启用但默认**懒加载**（首次请求才加载模型），
@@ -36,6 +41,11 @@ func defaultConfig() config {
 		ASRLanguage:   "auto",
 		EnableTTS:     true,
 		EnableASR:     true,
+		// Silero VAD 路径默认读 SILERO_VAD_MODEL；为空时启动后按 -sensevoice-dir 自动查找，
+		// 找不到则用能量分段（不阻止启动）。
+		VADEnabled:    true,
+		VADModelPath:  os.Getenv("SILERO_VAD_MODEL"),
+		VADMaxSeconds: 10.0,
 	}
 }
 
@@ -57,6 +67,9 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.BoolVar(&cfg.EnableTTS, "enable-tts", cfg.EnableTTS, "启用 TTS 后端（/v1/audio/speech 与 /stream）；false 时这些端点返回 503 JSON")
 	fs.BoolVar(&cfg.EnableASR, "enable-asr", cfg.EnableASR, "启用 ASR 后端（/v1/audio/transcriptions）；false 时返回 503 JSON")
 	fs.BoolVar(&cfg.Preload, "preload", cfg.Preload, "启动时立即加载已启用后端（默认懒加载：首次请求才加载模型）；preload 便于启动即暴露模型错误")
+	fs.BoolVar(&cfg.VADEnabled, "vad", cfg.VADEnabled, "ASR 长音频自动分段（Silero VAD + 能量回退）；默认 true；false=整段识别（N150 长音频可能 OOM）")
+	fs.StringVar(&cfg.VADModelPath, "vad-model", cfg.VADModelPath, "Silero VAD v5 ONNX 路径；空=自动查找（<sensevoice-dir>/vad 或父目录/vad），找不到则能量分段；默认 $SILERO_VAD_MODEL")
+	fs.Float64Var(&cfg.VADMaxSeconds, "vad-max-seconds", cfg.VADMaxSeconds, "长音频分段单段上限秒数（默认 10；允许 2–15；N150 建议 <=10）")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -102,6 +115,18 @@ func validateConfig(cfg *config) error {
 		}
 		if !allowedASRLanguage(cfg.ASRLanguage) {
 			return fmt.Errorf("invalid -asr-language %q (valid: auto, zh, en, yue, ja, ko); pass -enable-asr=false to disable ASR", cfg.ASRLanguage)
+		}
+		if cfg.VADEnabled {
+			if cfg.VADMaxSeconds == 0 {
+				cfg.VADMaxSeconds = 10.0
+			}
+			if cfg.VADMaxSeconds < 2 || cfg.VADMaxSeconds > 15 {
+				return fmt.Errorf("invalid -vad-max-seconds %v (allowed 2–15; N150 建议 <=10)", cfg.VADMaxSeconds)
+			}
+			cfg.VADModelPath = strings.TrimSpace(cfg.VADModelPath)
+			if cfg.VADModelPath != "" && !regularFile(cfg.VADModelPath) {
+				return fmt.Errorf("VAD model file %q not found (pass an existing -vad-model, or leave it empty for auto-discovery/energy fallback)", cfg.VADModelPath)
+			}
 		}
 	}
 	return nil

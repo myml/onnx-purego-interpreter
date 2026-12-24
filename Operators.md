@@ -117,8 +117,8 @@
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | AveragePool | ✅ | ✅ | f32 f64 | count_include_pad |
-| Conv | ✅ | ✅ | f32 f64 | im2col+GEMM，depthwise 特化，auto_pad |
-| ConvTranspose | ✅ | ✅ | f32 f64 | 支持 1-D（3-D 输入与权重，如 VITS 上采样）与 2-D（4-D 输入）；1-D 为本次新增，由 Go 单测覆盖，现有 ORT 对比用例为 2-D |
+| Conv | ✅ | ✅ | f32 f64 | im2col+GEMM，depthwise 特化，auto_pad；3-D conv1d float32 走 im2col+GEMM（默认约 9x），depthwise conv1d 直接内核（`UseDepthwiseKernel` 门控，失败/关闭回退 im2col+GEMM） |
+| ConvTranspose | ✅ | ✅ | f32 f64 | 支持 1-D（3-D 输入与权重，如 VITS 上采样）与 2-D（4-D 输入）；1-D 的 float32 路径使用 GEMM + col2im（支持 stride / dilation / 正负 pad / `output_padding` / `output_shape` / group / bias；`UseConvTransposeGEMM` 门控，关闭回退标量散射）；1-D 由 Go 单测覆盖（含快速路径），现有 ORT 对比用例为 2-D |
 | GlobalAveragePool | ✅ | ✅ | f32 f64 | |
 | GlobalMaxPool | ✅ | ✅ | f32 | |
 | MaxPool | ✅ | ✅ | f32 f64 | 2×2s2 / 3×3s2 快速路径 |
@@ -151,7 +151,7 @@
 | Flatten | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | axis 属性 |
 | Reshape | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 零拷贝视图，支持 0 / -1；支持 `allowzero`（opset 14+：`allowzero=1` 时 0 为显式零维；0 与 -1 同用时保留 -1 为未知维；旧版本忽略） |
 | SpaceToDepth | ✅ | ✅ | f32 | |
-| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 同时支持属性与输入两种形式；opset 18 `num_outputs` 已支持（`split` 输入的边界情况待后续补齐） |
+| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 同时支持属性与输入两种形式；opset 18 `num_outputs` 已支持；`split` 输入校验与 `num_outputs` 互斥已补齐（`num_outputs > axis size` 等边界仍待补齐） |
 | Squeeze | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | opset < 13 / ≥ 13 |
 | Tile | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
 | Transpose | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
@@ -216,7 +216,7 @@
 
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Cast | ✅ | ✅ | f32 f64 i32 i64 i8 u8（bool 以 u8 表示） | 目标类型：FLOAT / DOUBLE / INT8 / INT32 / INT64 / BOOL；本次补齐 bool（u8）与 u8 源 → INT32 / INT64 / DOUBLE，以及 INT32 / DOUBLE 源 → BOOL；目标 INT8 暂不支持 f64 源，目标 UINT8 等类型尚未支持 |
+| Cast | ✅ | ✅ | f32 f64 i32 i64 i8 u8（bool 以 u8 表示） | 目标类型：FLOAT / DOUBLE / INT8 / INT32 / INT64 / BOOL / UINT8；补齐 bool（u8）与 u8 源 → INT32 / INT64 / DOUBLE、INT32 / DOUBLE 源 → BOOL；第三批新增 UINT8 目标、f64 → int8、bool 源归一化；f16 / bf16 / uint16 等仍待补齐 |
 | CastLike | ✅ | ✅ | （与 Cast 相同） | 以目标张量的 dtype 为准 |
 | Constant | ✅ | ✅ | f32 f64 i32 i64 | tensor / float / int 属性 |
 | ConstantOfShape | ✅ | ✅ | f32 i32 i64 u8 bool | |
@@ -248,7 +248,7 @@
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | GridSample | ✅ | ✅ | f32 | bilinear / nearest，align_corners |
-| Resize | ✅ | ✅ | f32 | nearest / linear，coord_transform；opset 18 的 `axes` / `antialias` 等高级属性仍待补齐（analysis 保留 warning） |
+| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、非 4D 可分离插值、v10/11/17/18 版本边界与未支持模式显式报错已支持；`exclude_outside` / `tf_crop_and_resize` / `half_pixel_symmetric` 等仍待补齐（analysis 保留 warning） |
 | AffineGrid | ❌ | | | |
 | ImageDecoder | ❌ | | | |
 

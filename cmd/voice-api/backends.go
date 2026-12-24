@@ -12,10 +12,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 
 	"github.com/Kazuhito00/onnx-purego-interpreter/stt/sensevoice"
+	"github.com/Kazuhito00/onnx-purego-interpreter/stt/vad"
 	"github.com/Kazuhito00/onnx-purego-interpreter/tts/melotts"
 )
 
@@ -155,16 +157,18 @@ type senseVoiceService struct {
 	model    string
 	language string
 	itn      bool
+	vadCfg   vad.Config
 
 	mu      sync.Mutex
 	rec     *sensevoice.Recognizer
+	long    *sensevoice.LongTranscriber // 长音频分段识别（默认启用；短音频/关闭时透传单段）
 	loaded  bool
 	loadErr error
 }
 
 // newSenseVoiceService 创建 SenseVoice 服务；enabled=false 时所有调用返回 errBackendDisabled。
-func newSenseVoiceService(enabled bool, dir, model, language string, itn bool) *senseVoiceService {
-	return &senseVoiceService{enabled: enabled, dir: dir, model: model, language: language, itn: itn}
+func newSenseVoiceService(enabled bool, dir, model, language string, itn bool, vadCfg vad.Config) *senseVoiceService {
+	return &senseVoiceService{enabled: enabled, dir: dir, model: model, language: language, itn: itn, vadCfg: vadCfg}
 }
 
 // get 返回已加载的识别器；首次调用时加载（fp32 约 1 s，int8 约 0.2 s；内存见 README）。
@@ -190,7 +194,17 @@ func (s *senseVoiceService) get() (*sensevoice.Recognizer, error) {
 		s.loadErr = fmt.Errorf("%w: load SenseVoice model from %q: %v", errBackendUnavailable, s.dir, err)
 		return nil, s.loadErr
 	}
+	long, err := sensevoice.NewLongTranscriber(rec, s.vadCfg)
+	if err != nil {
+		s.loadErr = fmt.Errorf("%w: configure long-audio segmentation: %v", errBackendUnavailable, err)
+		return nil, s.loadErr
+	}
 	s.rec = rec
+	s.long = long
+	if info := long.SegmentationInfo(); info.Mode != "disabled" {
+		log.Printf("voice-api: ASR long-audio segmentation: mode=%s max=%.1fs vad_loaded=%v vad_model=%q vad_err=%q",
+			info.Mode, info.MaxSegmentSeconds, info.VADLoaded, info.VADModelPath, info.VADError)
+	}
 	return s.rec, nil
 }
 
@@ -223,6 +237,13 @@ func (s *senseVoiceService) Transcribe(pcm []float32) (string, error) {
 	rec, err := s.get()
 	if err != nil {
 		return "", err
+	}
+	if s.long != nil {
+		res, err := s.long.Transcribe(pcm)
+		if err != nil {
+			return "", err
+		}
+		return res.Text, nil
 	}
 	res, err := rec.Transcribe(pcm)
 	if err != nil {

@@ -831,6 +831,9 @@ func main() {
 	asrBackend := flag.String("asr-backend", "http", "ASR backend: http (FunASR OpenAI service) or go (in-process stt/sensevoice)")
 	melottsDir := flag.String("melotts-dir", "/opt/light-tts/models/vits-melo-tts-zh_en", "MeloTTS model directory (go TTS backend: model.onnx, lexicon.txt, tokens.txt, *.fst)")
 	sensevoiceDir := flag.String("sensevoice-dir", "/opt/asr-go/models/sensevoice", "SenseVoice model directory (go ASR backend: model.onnx or model.int8.onnx, tokens.txt)")
+	asrVAD := flag.Bool("asr-vad", true, "go ASR long-audio segmentation (Silero VAD + energy fallback); default true; false disables segmentation (whole audio, high memory for long audio)")
+	vadModel := flag.String("vad-model", "", "Silero VAD v5 ONNX model path for go ASR; empty = auto-discover near -sensevoice-dir, else energy fallback")
+	vadMaxSeconds := flag.Float64("vad-max-seconds", 10.0, "max segment seconds for go ASR long-audio segmentation (2-15; default 10; N150 recommend <=10)")
 	settingsFile := flag.String("settings-file", "/var/lib/wyoming-bridge/settings.json", "Persistent TTS settings file")
 	flag.Parse()
 
@@ -842,7 +845,11 @@ func main() {
 	log.Printf("TTS settings: speed=%.2f silence_scale=%.2f (%s)", initialSettings.Speed, initialSettings.SilenceScale, *settingsFile)
 
 	b := makeBridge(*asrURL, *asrModel, *ttsURL, *ttsModel, *ttsVoice, settings)
-	if err := configureGoBackends(b, *ttsBackend, *asrBackend, *melottsDir, *sensevoiceDir, *asrModel); err != nil {
+	if err := configureGoBackends(b, *ttsBackend, *asrBackend, *melottsDir, *sensevoiceDir, *asrModel, goBackendOptions{
+		VADEnabled:    asrVAD,
+		VADModelPath:  *vadModel,
+		VADMaxSeconds: *vadMaxSeconds,
+	}); err != nil {
 		log.Fatalf("backend configuration: %v", err)
 	}
 	if *uiListen != "" {

@@ -1,0 +1,44 @@
+# N150 纯 Go 备用端口预览 unit：不占用生产 10300/7860，不触碰生产 settings。
+# 仅监听 loopback；通过 SSH 隧道访问 UI（ssh -L 17860:127.0.0.1:17860 root@192.168.0.111）。
+# 生产 bridge 与 Python 服务保持运行，因此内存更紧；本 unit 用更低上限，只做短句/2s 验证。
+[Unit]
+Description=Wyoming Bridge (pure Go preview on 11300/17860)
+Documentation=file:/opt/light-tts/wyoming-bridge-purego/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/light-tts/wyoming-bridge-purego
+ExecStart=/opt/light-tts/wyoming-bridge-purego/wyoming-bridge \
+  -listen 127.0.0.1:11300 \
+  -ui-listen 127.0.0.1:17860 \
+  -tts-backend=go \
+  -asr-backend=go \
+  -asr-model=int8 \
+  -melotts-dir=/opt/light-tts/models/vits-melo-tts-zh_en \
+  -sensevoice-dir=/opt/asr-go/models/sensevoice \
+  -settings-file=/var/lib/wyoming-bridge/settings-go-preview.json
+Environment=GOMEMLIMIT=2GiB
+Environment=GOMAXPROCS=2
+Environment=GOGC=100
+StateDirectory=wyoming-bridge
+ReadWritePaths=/var/lib/wyoming-bridge
+ReadOnlyPaths=-/opt/light-tts/models -/opt/asr-go/models
+MemoryHigh=3G
+MemoryMax=4G
+MemorySwapMax=256M
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+KillSignal=SIGTERM
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

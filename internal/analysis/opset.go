@@ -546,8 +546,22 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 			if hasInput(2) {
 				conflict(fmt.Sprintf("Resize opset %d takes only X and scales; roi/scales/sizes 4-input form is only valid from opset 11", version))
 			}
-		} else if version >= resizeNewAttrsSince && hasAttr("axes", "antialias", "keep_aspect_ratio_policy") {
-			unsupported("Resize opset 18 axes/antialias/keep_aspect_ratio_policy are not implemented")
+		} else {
+			// axes/antialias/keep_aspect_ratio_policy 自 opset 18 引入；旧版本带这些属性为用法矛盾。
+			if version < resizeNewAttrsSince && hasAttr("axes", "antialias", "keep_aspect_ratio_policy") {
+				conflict(fmt.Sprintf("Resize opset %d has no axes/antialias/keep_aspect_ratio_policy attributes (added in opset 18)", version))
+			}
+			// 运行时已实现 axes/keep_aspect_ratio_policy 与 linear/cubic antialias；
+			// 仅对仍会返回显式运行时错误的组合给出可恢复 warning。
+			if hasAttr("antialias") && node.GetAttrInt("antialias", 0) != 0 && node.GetAttrString("mode", "nearest") == "nearest" {
+				unsupported("Resize antialias=1 with mode=nearest is rejected by the runtime (antialias applies only to linear/cubic)")
+			}
+			if hasAttr("exclude_outside") && node.GetAttrInt("exclude_outside", 0) != 0 {
+				unsupported("Resize exclude_outside=1 is not implemented (runtime returns an error)")
+			}
+			if cm := node.GetAttrString("coordinate_transformation_mode", ""); cm == "tf_crop_and_resize" || cm == "half_pixel_symmetric" {
+				unsupported(fmt.Sprintf("Resize coordinate_transformation_mode=%q is not implemented (runtime returns an error)", cm))
+			}
 		}
 
 	case node.OpType == "Reshape":

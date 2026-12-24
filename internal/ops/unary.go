@@ -200,12 +200,48 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 			return nil, fmt.Errorf("Cast: unsupported source type %T", src)
 		}
 		return []tensor.Tensor{tensor.NewDense[float32](shape, data)}, nil
+	case 2: // UINT8
+		data := make([]uint8, srcLen)
+		switch s := src.(type) {
+		case *tensor.Dense[float32]:
+			for i, v := range s.Data() {
+				if saturate { v = clampF32(v, 0, 255) }
+				data[i] = uint8(v)
+			}
+		case *tensor.Dense[float64]:
+			for i, v := range s.Data() {
+				if saturate {
+					if v < 0 { v = 0 }
+					if v > 255 { v = 255 }
+				}
+				data[i] = uint8(v)
+			}
+		case *tensor.Dense[int32]:
+			for i, v := range s.Data() { data[i] = uint8(v) }
+		case *tensor.Dense[int64]:
+			for i, v := range s.Data() { data[i] = uint8(v) }
+		case *tensor.Dense[uint8]:
+			copy(data, s.Data())
+		case *tensor.Dense[int8]:
+			for i, v := range s.Data() { data[i] = uint8(v) }
+		default:
+			return nil, fmt.Errorf("Cast: unsupported source type %T", src)
+		}
+		return []tensor.Tensor{tensor.NewDense[uint8](shape, data)}, nil
 	case 3: // INT8
 		data := make([]int8, srcLen)
 		switch s := src.(type) {
 		case *tensor.Dense[float32]:
 			for i, v := range s.Data() {
 				if saturate { v = clampF32(v, -128, 127) }
+				data[i] = int8(v)
+			}
+		case *tensor.Dense[float64]:
+			for i, v := range s.Data() {
+				if saturate {
+					if v < -128 { v = -128 }
+					if v > 127 { v = 127 }
+				}
 				data[i] = int8(v)
 			}
 		case *tensor.Dense[int32]:
@@ -278,7 +314,12 @@ func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		case *tensor.Dense[float64]:
 			for i, v := range s.Data() { if v != 0 { data[i] = 1 } }
 		case *tensor.Dense[uint8]:
-			copy(data, s.Data())
+			// bool 在运行时用 uint8 表示；非 0 一律归一化为 1。
+			for i, v := range s.Data() {
+				if v != 0 {
+					data[i] = 1
+				}
+			}
 		default:
 			return nil, fmt.Errorf("Cast: unsupported source type %T for bool", src)
 		}

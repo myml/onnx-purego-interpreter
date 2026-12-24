@@ -17,10 +17,10 @@ import (
 // 运行方式见 README：BRIDGE_GO_SMOKE=1 GOMEMLIMIT=2GiB go test -run TestGoTTSSmoke ...
 // 不要与其它大内存任务并发执行。
 
-func smokeEnvOrSkip(t *testing.T, keys ...string) string {
+func envOrSkip(t *testing.T, gate string, keys ...string) string {
 	t.Helper()
-	if os.Getenv("BRIDGE_GO_SMOKE") != "1" {
-		t.Skip("设置 BRIDGE_GO_SMOKE=1 后运行 go 后端模型 smoke test")
+	if os.Getenv(gate) != "1" {
+		t.Skipf("设置 %s=1 后运行 go 后端模型 smoke test", gate)
 	}
 	for _, k := range keys {
 		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
@@ -29,6 +29,11 @@ func smokeEnvOrSkip(t *testing.T, keys ...string) string {
 	}
 	t.Skipf("未设置 %s", strings.Join(keys, "/"))
 	return ""
+}
+
+func smokeEnvOrSkip(t *testing.T, keys ...string) string {
+	t.Helper()
+	return envOrSkip(t, "BRIDGE_GO_SMOKE", keys...)
 }
 
 // logPeakRSS 记录当前进程 VmHWM（包含已加载模型与推理峰值），方便在 README/汇报
@@ -119,8 +124,9 @@ func TestGoTTSSmoke(t *testing.T) {
 	logPeakRSS(t)
 }
 
-func TestGoASRSmoke(t *testing.T) {
-	dir := smokeEnvOrSkip(t, "SENSEVOICE_SMOKE_DIR", "SENSEVOICE_MODEL_DIR")
+// smokeASRPCM 读取 2 秒 16k/mono/16-bit PCM，供 ASR 单后端与双后端 smoke 共用。
+func smokeASRPCM(t *testing.T, dir string) []byte {
+	t.Helper()
 	if _, err := os.Stat(filepath.Join(dir, "model.int8.onnx")); err != nil {
 		t.Skipf("SenseVoice int8 模型不存在: %v", err)
 	}
@@ -153,6 +159,12 @@ func TestGoASRSmoke(t *testing.T) {
 	if len(pcm) < 2*16000 { // 不足 1 秒直接跳过，避免把短片段误当 smoke 基线
 		t.Skipf("%s 太短: %d samples", wavPath, len(pcm)/2)
 	}
+	return pcm
+}
+
+func TestGoASRSmoke(t *testing.T) {
+	dir := smokeEnvOrSkip(t, "SENSEVOICE_SMOKE_DIR", "SENSEVOICE_MODEL_DIR")
+	pcm := smokeASRPCM(t, dir)
 
 	b := makeBridge("http://127.0.0.1:1/v1/audio/transcriptions", "sensevoice",
 		"http://127.0.0.1:1/v1/audio/speech", "melotts", "zh_CN", testSettings(t))
@@ -174,7 +186,7 @@ func TestGoASRSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("transcribe go: %v", err)
 	}
-	t.Logf("ASR int8 2s %q: text=%q (load %.2fs, infer %.2fs)", wavPath, text, loadSec, time.Since(start).Seconds())
+	t.Logf("ASR int8 2s %q: text=%q (load %.2fs, infer %.2fs)", dir, text, loadSec, time.Since(start).Seconds())
 	if text != "开饭时间" {
 		t.Errorf("ASR text = %q, want %q (int8, 2s zh.wav, auto/no-ITN)", text, "开饭时间")
 	}
@@ -182,5 +194,89 @@ func TestGoASRSmoke(t *testing.T) {
 	if _, err := b.transcribe(pcm, audioFormat{Rate: 44100, Width: 2, Channels: 1}); err == nil || !strings.Contains(err.Error(), "requires 16 kHz mono") {
 		t.Errorf("transcribe(44.1k) error = %v, want format error", err)
 	}
+	logPeakRSS(t)
+}
+
+// TestGoBothSmoke 门控的“双 go 后端联合烟测”：同一 bridge 进程同时加载 MeloTTS 与
+// int8 SenseVoice，依次验证整段 TTS、流式 TTS、2s ASR。默认 Skip，避免与其它模型
+// 测试/生产服务争抢 8GB 内存；运行前确认可用内存充足并设置 GOMEMLIMIT（建议 3GiB）。
+func TestGoBothSmoke(t *testing.T) {
+	ttsDir := envOrSkip(t, "BRIDGE_GO_BOTH_SMOKE", "MELOTTS_SMOKE_DIR", "MELOTTS_MODEL_DIR")
+	asrDir := envOrSkip(t, "BRIDGE_GO_BOTH_SMOKE", "SENSEVOICE_SMOKE_DIR", "SENSEVOICE_MODEL_DIR")
+	if _, err := os.Stat(filepath.Join(ttsDir, "model.onnx")); err != nil {
+		t.Skipf("MELOTTS 模型不存在: %v", err)
+	}
+	pcm := smokeASRPCM(t, asrDir)
+
+	b := makeBridge("http://127.0.0.1:1/v1/audio/transcriptions", "sensevoice",
+		"http://127.0.0.1:1/v1/audio/speech", "melotts", "zh_CN", testSettings(t))
+	start := time.Now()
+	if err := configureGoBackends(b, "go", "go", ttsDir, asrDir, "int8"); err != nil {
+		t.Fatalf("configure both go backends: %v", err)
+	}
+	if b.goState == nil || b.goState.tts == nil || b.goState.asr == nil {
+		t.Fatalf("go both state = %+v", b.goState)
+	}
+	if got := b.goState.asr.ModelFormat(); got != "int8" {
+		t.Fatalf("ASR model format = %q, want int8", got)
+	}
+	loadSec := time.Since(start).Seconds()
+
+	// 1) 整段 TTS WAV 路径（"。"，silence_scale=1.0，与单后端 smoke 同样的样本数）。
+	start = time.Now()
+	wav, err := b.synthesizeWithOptions("。", 1.0, 1.0)
+	if err != nil {
+		t.Fatalf("synthesize go: %v", err)
+	}
+	if wav.Format != (audioFormat{Rate: 44100, Width: 2, Channels: 1}) || len(wav.PCM) != 11264*2 {
+		t.Fatalf("TTS WAV format=%+v PCM=%d, want 44100/mono/16-bit, 11264 samples", wav.Format, len(wav.PCM))
+	}
+	ttsSynthSec := time.Since(start).Seconds()
+
+	// 2) 流式 TTS（io.Pipe raw PCM16；默认 settings silence_scale=0.2）。
+	start = time.Now()
+	stream, err := b.openTTSStream(context.Background(), "。")
+	if err != nil {
+		t.Fatalf("openGoTTSStream: %v", err)
+	}
+	if stream.format != (audioFormat{Rate: 44100, Width: 2, Channels: 1}) {
+		t.Fatalf("stream format = %+v", stream.format)
+	}
+	streamPCM, err := io.ReadAll(stream.body)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close stream: %v", err)
+	}
+	if len(streamPCM) == 0 || len(streamPCM)%2 != 0 {
+		t.Fatalf("stream PCM length = %d, want positive even", len(streamPCM))
+	}
+	ttsStreamSec := time.Since(start).Seconds()
+
+	// 3) ASR（int8，2s zh.wav，auto/no-ITN）。
+	start = time.Now()
+	text, err := b.transcribe(pcm, audioFormat{Rate: 16000, Width: 2, Channels: 1})
+	if err != nil {
+		t.Fatalf("transcribe go: %v", err)
+	}
+	asrSec := time.Since(start).Seconds()
+	if text != "开饭时间" {
+		t.Errorf("ASR text = %q, want %q", text, "开饭时间")
+	}
+
+	// 4) 两后端都加载后，整段验证期间再确认 ASR 仍可用（排除初始化顺序/复用问题）。
+	start = time.Now()
+	text2, err := b.transcribe(pcm, audioFormat{Rate: 16000, Width: 2, Channels: 1})
+	if err != nil {
+		t.Fatalf("second transcribe go: %v", err)
+	}
+	if text2 != "开饭时间" {
+		t.Errorf("second ASR text = %q, want %q", text2, "开饭时间")
+	}
+	asr2Sec := time.Since(start).Seconds()
+
+	t.Logf("both-go load=%.2fs, tts-synth=%.2fs (%d samples), tts-stream=%.2fs (%d samples), asr=%.2fs, asr2=%.2fs",
+		loadSec, ttsSynthSec, len(wav.PCM)/2, ttsStreamSec, len(streamPCM)/2, asrSec, asr2Sec)
 	logPeakRSS(t)
 }

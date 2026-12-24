@@ -20,6 +20,7 @@ import (
 
 	"github.com/Kazuhito00/onnx-purego-interpreter/cmd/voice-api/internal/voicewav"
 	"github.com/Kazuhito00/onnx-purego-interpreter/stt/sensevoice"
+	"github.com/Kazuhito00/onnx-purego-interpreter/stt/vad"
 	"github.com/Kazuhito00/onnx-purego-interpreter/tts/melotts"
 )
 
@@ -43,11 +44,22 @@ type app struct {
 	logger *log.Logger
 }
 
-// newApp 按配置创建懒加载后端（不加载模型）。
+// newApp 按配置创建懒加载后端（不加载模型）。长音频分段配置在 ASR 首次加载时生效：
+// VADModelPath 为空时按 sensevoiceDir 自动查找 Silero VAD；找不到则能量分段。
 func newApp(cfg config) *app {
+	vadCfg := vad.DefaultConfig()
+	vadCfg.Disabled = !cfg.VADEnabled
+	if cfg.VADMaxSeconds > 0 {
+		vadCfg.MaxSegmentSeconds = cfg.VADMaxSeconds
+	}
+	vadModel := strings.TrimSpace(cfg.VADModelPath)
+	if vadModel == "" && !vadCfg.Disabled {
+		vadModel = vad.DiscoverModelPath(cfg.SenseVoiceDir)
+	}
+	vadCfg.VADModelPath = vadModel
 	return &app{
 		tts: newMelottsService(cfg.EnableTTS, cfg.MelottsDir, cfg.MelottsModelFile),
-		asr: newSenseVoiceService(cfg.EnableASR, cfg.SenseVoiceDir, cfg.ASRModel, cfg.ASRLanguage, cfg.ASRITN),
+		asr: newSenseVoiceService(cfg.EnableASR, cfg.SenseVoiceDir, cfg.ASRModel, cfg.ASRLanguage, cfg.ASRITN, vadCfg),
 	}
 }
 

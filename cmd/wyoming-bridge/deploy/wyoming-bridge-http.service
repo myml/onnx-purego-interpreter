@@ -1,0 +1,45 @@
+# N150 现网基线 unit（默认 HTTP 后端：FunASR + Python MeloTTS）。
+# 该文件按 N150 只读核查到的 wyoming-bridge.service 参数整理，可作备份/回滚参考；
+# 实际安装前请先 `systemctl cat wyoming-bridge.service` 核对 After/Requires/User 等。
+[Unit]
+Description=Wyoming Bridge (HTTP backends: FunASR + MeloTTS) - N150 baseline
+Documentation=file:/opt/light-tts/wyoming-bridge-purego/deploy/README.md
+After=network-online.target melo-tts-api.service funasr-openai.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+# 示例不写 User/Group（默认 root）。若现网 unit 指定了用户，请保持一致，并确保
+# 该用户能读模型、能写 /var/lib/wyoming-bridge。
+WorkingDirectory=/opt/light-tts/wyoming-bridge
+ExecStart=/opt/light-tts/wyoming-bridge/wyoming-bridge \
+  -listen 0.0.0.0:10300 \
+  -ui-listen 0.0.0.0:7860 \
+  -asr-url http://127.0.0.1:8001/v1/audio/transcriptions \
+  -asr-model sensevoice \
+  -tts-url http://127.0.0.1:7861/v1/audio/speech \
+  -tts-model melotts \
+  -tts-voice zh_CN \
+  -settings-file /var/lib/wyoming-bridge/settings.json
+# bridge 本身只是转发，内存需求小；真正的模型内存在 Python 服务里。
+Environment=GOMEMLIMIT=512MiB
+Environment=GOMAXPROCS=4
+Environment=GOGC=100
+StateDirectory=wyoming-bridge
+ReadWritePaths=/var/lib/wyoming-bridge
+# 前缀 '-' 表示路径不存在时忽略，便于 HTTP 基线在未上传 ASR 模型时也能启动。
+ReadOnlyPaths=-/opt/light-tts/models -/opt/asr-go/models
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

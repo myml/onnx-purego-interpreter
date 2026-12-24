@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Kazuhito00/onnx-purego-interpreter/stt/sensevoice"
+	"github.com/Kazuhito00/onnx-purego-interpreter/stt/vad"
 	"github.com/Kazuhito00/onnx-purego-interpreter/tts/melotts"
 )
 
@@ -23,7 +24,37 @@ const goTTSSampleRate = 44100
 type goBackendState struct {
 	tts           *melotts.Synthesizer
 	asr           *sensevoice.Recognizer
+	asrLong       *sensevoice.LongTranscriber // 长音频分段识别（默认启用；短音频单段透传）
 	ttsSampleRate int
+}
+
+// goBackendOptions 是 configureGoBackends 的可选配置；不传时保持旧行为（VAD 分段默认启用、
+// 自动查找 VAD、最大段长 10 s）。用指针区分"未指定"与"显式关闭"。
+type goBackendOptions struct {
+	VADEnabled    *bool
+	VADModelPath  string
+	VADMaxSeconds float64
+}
+
+// buildGoVADConfig 根据 SenseVoice 目录与 options 构造长音频分段配置：
+//   - 默认启用分段（短音频 ≤ MaxSegmentSeconds 原样单段，不改变既有行为）；
+//   - VADEnabled 显式 false → Disabled=true（整段识别，长音频高内存）；
+//   - VADModelPath 为空时用 vad.DiscoverModelPath(sensevoiceDir) 自动查找 Silero VAD，
+//     找不到则由 vad.Segmenter 回退能量分段（不阻止启动）；
+//   - VADMaxSeconds==0 用默认 10 s；非 0 非法值（如 -1/1/16）会在 NewLongTranscriber 报错。
+func buildGoVADConfig(sensevoiceDir string, opts goBackendOptions) vad.Config {
+	cfg := vad.DefaultConfig()
+	if opts.VADEnabled != nil {
+		cfg.Disabled = !*opts.VADEnabled
+	}
+	if opts.VADMaxSeconds != 0 {
+		cfg.MaxSegmentSeconds = opts.VADMaxSeconds
+	}
+	cfg.VADModelPath = strings.TrimSpace(opts.VADModelPath)
+	if cfg.VADModelPath == "" && !cfg.Disabled {
+		cfg.VADModelPath = vad.DiscoverModelPath(sensevoiceDir)
+	}
+	return cfg
 }
 
 // normalizeBackend 规范化后端名；空串视为 http，保持旧启动方式不变。
@@ -57,7 +88,7 @@ func goASRModelSelection(value string) (string, error) {
 
 // configureGoBackends 校验并加载启用的 go 后端。只加 -tts-backend=go 时不会加载
 // ASR 模型，反之亦然；都启用时两个模型同时驻留，8GB 机器需谨慎（见 README）。
-func configureGoBackends(b *bridge, ttsBackend, asrBackend, melottsDir, sensevoiceDir, asrModel string) error {
+func configureGoBackends(b *bridge, ttsBackend, asrBackend, melottsDir, sensevoiceDir, asrModel string, opts ...goBackendOptions) error {
 	tb, err := normalizeBackend(ttsBackend)
 	if err != nil {
 		return fmt.Errorf("tts-backend: %w", err)
@@ -106,8 +137,21 @@ func configureGoBackends(b *bridge, ttsBackend, asrBackend, melottsDir, sensevoi
 		if err != nil {
 			return fmt.Errorf("load go ASR (sensevoice dir %q, model %q): %w", sensevoiceDir, selection, err)
 		}
+		var vadOpts goBackendOptions
+		if len(opts) > 0 {
+			vadOpts = opts[0]
+		}
+		vadCfg := buildGoVADConfig(sensevoiceDir, vadOpts)
+		longRec, err := sensevoice.NewLongTranscriber(rec, vadCfg)
+		if err != nil {
+			return fmt.Errorf("configure go ASR long-audio segmentation: %w", err)
+		}
+		info := longRec.SegmentationInfo()
 		st.asr = rec
+		st.asrLong = longRec
 		log.Printf("ASR backend: go (in-process stt/sensevoice, dir=%s, model=%s, format=%s, language=auto, itn=false)", sensevoiceDir, selection, rec.ModelFormat())
+		log.Printf("ASR long-audio segmentation: max=%.1fs mode=%s vad_loaded=%v vad_model=%q vad_err=%q",
+			info.MaxSegmentSeconds, info.Mode, info.VADLoaded, info.VADModelPath, info.VADError)
 	} else {
 		log.Printf("ASR backend: http (%s)", b.asrURL)
 	}
@@ -137,6 +181,15 @@ func (b *bridge) transcribeGo(pcm []byte, f audioFormat) (string, error) {
 	}
 	b.asrMu.Lock()
 	defer b.asrMu.Unlock()
+	if st.asrLong != nil {
+		// 短音频（≤10 s）在 LongTranscriber 内原样单段；长音频按 Silero VAD/能量切段后逐段识别、
+		// 拼接文本（每段 ≤10 s，避免 42 s 整段约 9.7 GB 的峰值内存）。
+		res, err := st.asrLong.TranscribeInt16(samples)
+		if err != nil {
+			return "", err
+		}
+		return res.Text, nil
+	}
 	res, err := st.asr.TranscribeInt16(samples)
 	if err != nil {
 		return "", err

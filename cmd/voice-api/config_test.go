@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Kazuhito00/onnx-purego-interpreter/stt/vad"
 )
 
 // makeTTSDir 创建满足 validateMelottsDir 的临时目录（空文件即可，不加载模型）。
@@ -47,6 +49,7 @@ func makeASRDir(t *testing.T, withFP32, withInt8, withTokens bool) string {
 func TestParseFlagsDefaults(t *testing.T) {
 	t.Setenv("MELOTTS_MODEL_DIR", "")
 	t.Setenv("SENSEVOICE_MODEL_DIR", "")
+	t.Setenv("SILERO_VAD_MODEL", "")
 	cfg, err := parseFlags(nil, io.Discard)
 	if err != nil {
 		t.Fatalf("parseFlags(nil): %v", err)
@@ -66,22 +69,27 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if cfg.MelottsDir != "" || cfg.SenseVoiceDir != "" {
 		t.Errorf("dirs = %q/%q, want empty without env", cfg.MelottsDir, cfg.SenseVoiceDir)
 	}
+	if !cfg.VADEnabled || cfg.VADMaxSeconds != 10.0 || cfg.VADModelPath != "" {
+		t.Errorf("VAD defaults = enabled:%v max:%v model:%q, want true/10/empty", cfg.VADEnabled, cfg.VADMaxSeconds, cfg.VADModelPath)
+	}
 
 	// 环境变量作为默认值。
 	t.Setenv("MELOTTS_MODEL_DIR", "/models/melo")
 	t.Setenv("SENSEVOICE_MODEL_DIR", "/models/sv")
+	t.Setenv("SILERO_VAD_MODEL", "/models/vad/silero_vad.onnx")
 	cfg, err = parseFlags(nil, io.Discard)
 	if err != nil {
 		t.Fatalf("parseFlags(env): %v", err)
 	}
-	if cfg.MelottsDir != "/models/melo" || cfg.SenseVoiceDir != "/models/sv" {
-		t.Errorf("env dirs = %q/%q", cfg.MelottsDir, cfg.SenseVoiceDir)
+	if cfg.MelottsDir != "/models/melo" || cfg.SenseVoiceDir != "/models/sv" || cfg.VADModelPath != "/models/vad/silero_vad.onnx" {
+		t.Errorf("env defaults = %q/%q/%q", cfg.MelottsDir, cfg.SenseVoiceDir, cfg.VADModelPath)
 	}
 }
 
 func TestParseFlagsValues(t *testing.T) {
 	t.Setenv("MELOTTS_MODEL_DIR", "")
 	t.Setenv("SENSEVOICE_MODEL_DIR", "")
+	t.Setenv("SILERO_VAD_MODEL", "")
 	args := []string{
 		"-listen", "127.0.0.1:9999",
 		"-melotts-dir", "/m",
@@ -93,6 +101,9 @@ func TestParseFlagsValues(t *testing.T) {
 		"-enable-tts=false",
 		"-enable-asr=true",
 		"-preload",
+		"-vad=false",
+		"-vad-model", "/vad/silero_vad.onnx",
+		"-vad-max-seconds", "8",
 	}
 	cfg, err := parseFlags(args, io.Discard)
 	if err != nil {
@@ -100,7 +111,8 @@ func TestParseFlagsValues(t *testing.T) {
 	}
 	if cfg.Listen != "127.0.0.1:9999" || cfg.MelottsDir != "/m" || cfg.MelottsModelFile != "custom.onnx" ||
 		cfg.SenseVoiceDir != "/s" || cfg.ASRModel != "int8" || !cfg.ASRITN || cfg.ASRLanguage != "zh" ||
-		cfg.EnableTTS || !cfg.EnableASR || !cfg.Preload {
+		cfg.EnableTTS || !cfg.EnableASR || !cfg.Preload ||
+		cfg.VADEnabled || cfg.VADModelPath != "/vad/silero_vad.onnx" || cfg.VADMaxSeconds != 8 {
 		t.Errorf("parsed config = %+v", cfg)
 	}
 
@@ -247,6 +259,68 @@ func TestValidateConfig(t *testing.T) {
 			t.Errorf("err = %v, want nil", err)
 		}
 	})
+	t.Run("vad max seconds out of range", func(t *testing.T) {
+		for _, bad := range []float64{1, 16, -3} {
+			cfg := base()
+			cfg.EnableTTS = false
+			cfg.SenseVoiceDir = validASR
+			cfg.VADEnabled = true
+			cfg.VADMaxSeconds = bad
+			if err := validateConfig(&cfg); err == nil || !strings.Contains(err.Error(), "-vad-max-seconds") {
+				t.Errorf("vad-max-seconds=%v: err=%v, want range error", bad, err)
+			}
+		}
+	})
+	t.Run("explicit missing vad model", func(t *testing.T) {
+		cfg := base()
+		cfg.EnableTTS = false
+		cfg.SenseVoiceDir = validASR
+		cfg.VADEnabled = true
+		cfg.VADMaxSeconds = 10
+		cfg.VADModelPath = filepath.Join(t.TempDir(), "missing.onnx")
+		if err := validateConfig(&cfg); err == nil || !strings.Contains(err.Error(), "VAD model file") {
+			t.Errorf("err = %v, want missing VAD model error", err)
+		}
+	})
+	t.Run("explicit vad model ok", func(t *testing.T) {
+		vadFile := filepath.Join(t.TempDir(), "silero_vad.onnx")
+		if err := os.WriteFile(vadFile, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := base()
+		cfg.EnableTTS = false
+		cfg.SenseVoiceDir = validASR
+		cfg.VADEnabled = true
+		cfg.VADMaxSeconds = 10
+		cfg.VADModelPath = vadFile
+		if err := validateConfig(&cfg); err != nil {
+			t.Errorf("err = %v, want nil", err)
+		}
+	})
+	t.Run("vad disabled ignores bad max/model", func(t *testing.T) {
+		cfg := base()
+		cfg.EnableTTS = false
+		cfg.SenseVoiceDir = validASR
+		cfg.VADEnabled = false
+		cfg.VADMaxSeconds = 99
+		cfg.VADModelPath = "/no/such.onnx"
+		if err := validateConfig(&cfg); err != nil {
+			t.Errorf("err = %v, want nil when -vad=false", err)
+		}
+	})
+	t.Run("vad zero max normalized to 10", func(t *testing.T) {
+		cfg := base()
+		cfg.EnableTTS = false
+		cfg.SenseVoiceDir = validASR
+		cfg.VADEnabled = true
+		cfg.VADMaxSeconds = 0
+		if err := validateConfig(&cfg); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if cfg.VADMaxSeconds != 10 {
+			t.Errorf("VADMaxSeconds = %v, want 10", cfg.VADMaxSeconds)
+		}
+	})
 	t.Run("custom relative and absolute onnx paths", func(t *testing.T) {
 		dir := makeASRDir(t, false, false, true)
 		sub := filepath.Join(dir, "sub")
@@ -322,7 +396,7 @@ func TestLazyBackends(t *testing.T) {
 		}
 	})
 	t.Run("disabled asr", func(t *testing.T) {
-		svc := newSenseVoiceService(false, "", "auto", "auto", false)
+		svc := newSenseVoiceService(false, "", "auto", "auto", false, vad.DefaultConfig())
 		if _, err := svc.Transcribe(make([]float32, 800)); !errors.Is(err, errBackendDisabled) {
 			t.Errorf("Transcribe err = %v, want errBackendDisabled", err)
 		}
@@ -334,7 +408,7 @@ func TestLazyBackends(t *testing.T) {
 		}
 	})
 	t.Run("asr load failure is cached", func(t *testing.T) {
-		svc := newSenseVoiceService(true, t.TempDir(), "auto", "auto", false)
+		svc := newSenseVoiceService(true, t.TempDir(), "auto", "auto", false, vad.DefaultConfig())
 		_, err := svc.Transcribe(make([]float32, 800))
 		if !errors.Is(err, errBackendUnavailable) {
 			t.Fatalf("Transcribe err = %v, want errBackendUnavailable", err)

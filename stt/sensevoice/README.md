@@ -109,6 +109,9 @@ Fun-ASR Nano 或其它模型会被拒绝。
   长度 < 400 样本返回 `ErrAudioTooShort`；空切片返回 `ErrEmptyAudio`；含 NaN/Inf 返回 `ErrInvalidPCM`。
 - `(*Recognizer).TranscribeInt16(pcm []int16, opts ...TranscribeOptions)`：16-bit PCM 便捷入口
   （按 `/32768` 转 float32，与 float32 路径等价）。
+- 长音频（可选）：`NewLongTranscriber(rec, vad.Config)` → `(*LongTranscriber).Transcribe` /
+  `TranscribeInt16`，返回 `LongResult`（聚合 `Result` + 分段明细）。短音频（≤10 s）结果与直接调用
+  `Transcribe` 完全一致；长音频自动分段，见下"长音频分段（stt/vad + LongTranscriber）"。
 - `TranscribeOptions`（按次覆盖）：
   - `Language`：空=沿用 Recognizer 默认；否则必须是 `auto/zh/en/yue/ja/ko`。
   - `ITN`：**只要传入 `TranscribeOptions` 就按字面值生效**（零值 `false` 即关闭）。
@@ -117,7 +120,8 @@ Fun-ASR Nano 或其它模型会被拒绝。
     `Transcribe(pcm, TranscribeOptions{ITN: true})` 即按次开启 ITN。
 - 并发：`Recognizer` 并发安全，但内部用互斥锁**串行化** `onnx.Session.Run`（Session 非并发安全）；
   并发调用会排队。多个 worker 需各自 `New`（内存×N，不推荐在 8 GB 的 N150 上这样做）。
-- 当前不支持 context 取消、最大时长、流式、batch>1；分段/超时/取消由调用方控制。
+- 当前不支持 context 取消、流式、batch>1；超时/取消由调用方控制。长音频分段由同包
+  `LongTranscriber` + `stt/vad` 提供（见下）；`Recognizer.Transcribe` 本身仍是整段推理。
 
 ### `Result`
 
@@ -133,6 +137,56 @@ Fun-ASR Nano 或其它模型会被拒绝。
 
 辅助方法：`ModelPath()`、`ModelFormat()`（`"fp32"`/`"int8"`）、`Metadata()`（ONNX metadata 副本）、
 `DefaultTranscribeOptions()`。
+
+### 长音频分段（`stt/vad` + `LongTranscriber`）
+
+42 s 整段送入纯 Go 解释器峰值约 9.7 GB（8 GB N150 必 OOM）。本包新增可选长音频路径：
+
+- `stt/vad`（新包）：**Silero VAD v5 纯 Go ONNX 推理 + 能量回退** 的语音活动检测/分段器。
+  - 调用协议（与 sherpa-onnx `silero-vad-model.cc` RunV5 对齐）：输入 `[1,576]` = 前 64 样本
+    overlap/context + 当前 512 新样本；`state` `[2,1,128]` 初始全 0、每帧用输出 `stateN` 替换；
+    `sr` 为 **int64 标量** 16000；输出 `output[1,1]` 概率。**必须维护 64 样本 context**，只喂 512
+    样本会得到近乎恒低的概率（已被 ORT 对照证实）。
+    - 注意：ORT 也接受 `sr` shape `[1]`，但本仓库解释器对 `[1]` 与标量的 `Equal` 广播行为不同，
+      会把 `sr` 当非 16k 走错分支（概率≈0）；本包用标量 `sr`，已与 ORT 1.32 CPU 逐帧一致
+      （`zh.wav` 前 4 帧 golden：0.019246/0.020098/0.004632/0.004984；测试锁定）。
+  - 配置 `vad.Config`/`vad.DefaultConfig()`：`MaxSegmentSeconds=10`（允许 2–15；短音频 ≤该值
+    原样单段）、`VADThreshold=0.5`、`MergeGapSeconds=1.0`（≤1 s 停顿合并成同一语音岛；
+    更长静音断开并跳过不送 ASR）、`PadSeconds=0.25`、`SearchWindowSeconds=2.0`（切点搜索窗 ±1 s）、
+    `MinSegmentSeconds=1.0`、`EnergyRelThreshold=0.20`、`EnergyAbsFloor=0.0005`、`Disabled=false`、
+    `StrictVAD=false`（VAD 加载/推理失败默认回退能量，错误见 `Info().VADError`）。
+  - `vad.DiscoverModelPath(sensevoiceDir)` 自动查找 `<dir>/vad/silero_vad.onnx`、
+    `<dir>/silero_vad.onnx`、`<父目录>/vad/silero_vad.onnx`、`<父目录>/silero_vad.onnx`。
+    本机 VAD 在 `work/models/sensevoice/vad/silero_vad.onnx`（2.2 MB；**不在本仓库**，N150 需复制）。
+  - 算法（A+B）：优先 Silero 逐帧概率；活动帧（>阈值）合并成语音岛；岛加 padding 后若超过
+    `MaxSegmentSeconds`，按均衡目标长度在搜索窗内选**概率/能量最低的帧边界**切分（停顿处）；
+    若 Silero 全部判静音但波形有明显能量，或 VAD 不可用/失败，则用自适应 RMS 能量阈值回退
+    （`max(EnergyAbsFloor, EnergyRelThreshold*p90(rms))`）。纯静音长音频返回 0 段（不调用 ASR）。
+  - 无 overlap（避免重复文本）；切点帧粒度 32 ms；不保证覆盖长静音（只识别语音岛及 padding）。
+- `NewLongTranscriber(rec *Recognizer, cfg vad.Config)`：创建一次可复用（VAD 模型只加载一次）；
+  `SegmentationInfo()` 返回 `vad.Info`（mode=`silero+energy`/`energy-fallback`/`disabled`、
+  `VADLoaded`、`VADModelPath`、`VADError`、`MaxSegmentSeconds`）。
+  `Transcribe(pcm, opts...)` / `TranscribeInt16(pcm, opts...)` 返回 `LongResult`：
+  - 嵌入的 `Result`：`Text` 为各段文本智能拼接；`Tokens` 为各段 token 顺序拼接；
+    `Timestamps` 为绝对时间（段起点 + 段内 CTC 时间）；`Language/Emotion/Event` 取第一个非空值；
+    `ITN` 取选项/默认值；
+  - `Segments []LongSegment`（`Start/End` 为原始 PCM 样本下标，`Result` 为该段结果）；
+    `Segmented=true` 当且仅当实际分成多段（`len(Segments)>1`）；
+  - **纯静音长音频**：不调用 ASR，返回空 `Text`、无 `Segments`（`ITN` 仍反映选项）；
+  - 某段失败：整体返回带段下标/区间的错误，不静默丢段；
+  - **短音频（≤ MaxSegmentSeconds，默认 10 s）或 `Disabled=true`**：`vad.Split` 返回整段
+    `[0,len)`，只调用一次 `Recognizer.Transcribe`，聚合结果与直接调用完全一致（2 s 等现有行为/
+    测试不变；不跑 VAD、不裁静音）。空音频仍返回 `ErrEmptyAudio`、<400 样本返回 `ErrAudioTooShort`
+    （与 `Recognizer.Transcribe` 一致，不会被当作"长静音"）。
+- 文本拼接规则（`joinSegmentTexts`）：每段 trim 后，中文/日文直接拼接；两侧都是"空格分词"文字
+  （拉丁/西里尔/希腊/韩文等字母数字）时补一个空格；前段以 ASCII `.,!?;:` 结尾且后段为这类文字时
+  补空格；其余直接拼（`9`+`点`→`9点`，`我用`+`iPhone`→`我用iPhone`）。**英文/韩文/混合边界
+  的空格为启发式**；`Tokens` 不包含边界补的空格。模型上下文不跨段，切在词中/句中标点之外时
+  可能出现个别字词/空格差异（本机 13.6 s/42 s 中文 TTS 样本与整段基线逐字一致）。
+- 已接入：`cmd/voice-api`（`-vad` 默认 true、`-vad-model`、`-vad-max-seconds`）与
+  `cmd/wyoming-bridge` go ASR（`-asr-vad` 默认 true、`-vad-model`、`-vad-max-seconds`）；
+  VAD 路径为空时自动查找，找不到则能量分段并记录日志。纯 Go 服务推荐用 int8 + 默认 10 s；
+  N150 若与 TTS 同机/想更稳，可用 `-vad-max-seconds=8`（本机 42 s 分段峰值约 2.98 GB，见 PERF.md）。
 
 ## 模型行为与后处理（与参考实现对齐）
 
@@ -151,9 +205,10 @@ Fun-ASR Nano 或其它模型会被拒绝。
   因此 API 虽支持按次覆盖，生产不建议开放非 auto 值，除非对目标语料做过回归。
 - **int8**：内存更小，但质量有可观测差异：en.wav `gold` → `code`（fp32/FunASR 为 `gold`）；
   本包会如实返回模型结果（测试中明确断言 int8 的 `code`、fp32 的 `gold`）。
-- **与 FunASR 其它差异**：FunASR 用 FSMN-VAD 分段 + fbank dither=1.0（随机噪声），本包/ sherpa
-  为整段 + dither=0（确定性）；真实语音样本上可能偶发个别 token/空格差异（如 ja `き/け`、ko 空格），
-  中文 TTS 样本逐字一致。FunASR 的 VAD/时间戳不包含在本包内。
+- **与 FunASR 其它差异**：FunASR 用 FSMN-VAD 分段 + fbank dither=1.0（随机噪声），本包前端
+  为整段（长音频由 `LongTranscriber` 先切段再逐段提特征）+ dither=0（确定性）；真实语音样本上
+  可能偶发个别 token/空格差异（如 ja `き/け`、ko 空格），中文 TTS 样本逐字一致。FunASR 的
+  FSMN-VAD/精确时间戳不在本包内；本包另提供 Silero VAD v5 + 能量分段（见上）与近似 CTC 时间戳。
 
 ## 前端规格与验证
 
@@ -222,17 +277,36 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
   13.6 s 峰值 RSS 约 5.2 GB。
 - int8：内存更低（2 s 1.1 GB、5.6 s 1.7 GB、13.6 s 3.2 GB），但**不更快**（RTF≈0.9–1.1）；
   42 s 仍约 9.8 GB（内存由 T 相关激活主导）。
-- N150（4 核 E-core、8 GB）：纯 Go fp32 预计比本机慢 2–3 倍（13.6 s 音频约 30–50 s）；
-  **42 s 单段会 OOM**。因此 N150 上必须：
-  1. 先 VAD 切段，单段 **≤10–15 s（建议 ≤10 s）**；短语音/异步队列；单会话串行；
-  2. 实时/并发场景优先使用 sherpa-onnx/ORT（C++）作为推理后端；纯 Go 用于离线/低并发/二期；
-  3. 如必须纯 Go 实时，需进一步优化内核（注意力/GEMM/内存复用），并在 N150 实测 RTF 后再决策。
-- 本包不含 VAD、重采样、HTTP 服务；见"集成建议"。
+- **长音频分段（本机 int8，`GOMEMLIMIT=3GiB`；2026-12-24 18:10–18:15 实测）**：
+  - 13.6 s → 2 段（7.68 s + 5.92 s）：**13.96 s / 峰值 RSS 2.68 GB**（整段 int8 为 12.97 s / 3.23 GB）；
+    文本与整段基线一致。
+  - 42 s → 5 段（8.83/8.74/7.07/9.15/7.93 s）：**40.87 s（RTF 0.97）/ 峰值 RSS 2.98 GB**；
+    整段 int8 为 47.92 s / **9.78 GB**，整段 fp32 为 46.08 s / 9.70 GB；文本与整段基线 3× 文案
+    逐字一致（见 PERF.md）。
+  - VAD 本身开销很小（本机 2.2 MB 模型、约 10–30 MB 堆；`zh.wav` 5.59 s 约 0.11 s、13.6 s 约
+    0.25 s，42 s 约 0.7 s 量级）。
+  - **N150 结论更新**：不再要求上游必须先切段；服务内默认长音频分段（≤10 s）。N150 上仍必须：
+    1. 用 **int8** + 默认 10 s（与 TTS 同机或想留更多余量可 `-vad-max-seconds=8`）；单请求串行；
+    2. 复制 `silero_vad.onnx`（2.2 MB）与模型到 N150；若只放 SenseVoice 模型而无 VAD，分段
+       自动回退能量（仍可用，但静音/噪声场景不如 Silero 稳）；
+    3. 不要用 `-vad=false` 跑 42 s 整段（~9.7–9.8 GB 必 OOM）；fp32 长音频分段未实测，不建议；
+    4. 实时/并发场景仍优先 sherpa-onnx/ORT（C++）；纯 Go 适合离线/低并发/二期；需在 N150 实测
+       RTF 后决策。
+- 本包现在**包含** Silero VAD v5 + 能量分段（`stt/vad` 与 `LongTranscriber`）；仍不含重采样、
+  HTTP 服务；见"集成建议"。
 
 ## 已知限制与风险
 
 - 纯 Go 性能/内存是主要风险（见上）；`Session.Run` 串行化，单进程并发=1。
-- 长音频（>15 s）不切段时质量/内存/延迟不可控；N150 8 GB 下 42 s 单段无法容纳。
+- 长音频：用 `LongTranscriber` 默认分段后 42 s 峰值约 3 GB（int8）；但若调用方继续用
+  `Recognizer.Transcribe` 整段、或 `vad.Config.Disabled=true` / 服务 `-vad=false`，42 s 整段仍
+  ~9.7–9.8 GB（N150 8 GB 必 OOM），本包不会自动拦截。
+- 分段识别：模型上下文不跨段，切点粒度为 32 ms；边界处可能有个别字词/标点/空格差异；无 overlap
+  （不产生重复文本，但也没有重叠上下文）；文本拼接空格为启发式；Tokens 不含边界补的空格；
+  纯静音长音频返回空文本（不调用 ASR）；`Segments` 只含语音岛+padding，不覆盖长静音。
+- Silero VAD：仅验证 16 kHz v5（`input/state/sr`）；模型文件不在本仓库；`sr` 必须用标量调用
+  （见上）；VAD 对纯音/异常音频可能判非语音，此时若非静音会回退能量分段；极端低信噪比/远场
+  可能漏检，可调 `VADThreshold`/`EnergyRelThreshold` 或 `Disabled=true`（整段）兜底。
 - int8 精度差异（en `gold`→`code`）；默认 auto 选 fp32；int8 需按场景回归。
 - 语言 hint 会影响边界解码（2 s auto/zh 差异）；建议固定 auto；`Language` 覆盖仅给高级用户。
 - ITN 默认 false 以对齐现网；开启后标点/数字/英文大写变化需下游确认。
@@ -241,13 +315,18 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
 - 模型版本绑定：测试/期望值针对 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`；
   换用 2025-09-09（粤语微调）或其它模型需重新生成 testdata 与回归。
 - 尚未在 N150 上实测本包（按约束未上传模型/未在 N150 运行）；本机数据仅作参考。
-- 验证状态（2026-12-24）：轻量单测全部通过；模型集成测试因宿主内存压力暂停后需重跑
-  （已通过子项与待办见 PERF.md 的"验证状态"）。
+- 验证状态（2026-12-24 18:15）：轻量单测全部通过；**新增长音频/VAD 验证**：`stt/vad` 全部单测
+  （含真实 Silero 与 ORT golden 对照）、`LongTranscriber` 轻量单测、真实 13.6 s/42 s int8 分段
+  测试（`SENSEVOICE_LONG=1`）均 PASS；`voice-api`、`wyoming-bridge` 的 42 s int8 真实烟测 PASS，
+  bridge 2 s int8 烟测仍为 `开饭时间`（1.09 GB）。**旧模型全量测试**（`TestInt8` 全量、
+  `TestPerfMetrics`、benchmark）仍待机器空闲时重跑；详见 PERF.md 的"验证状态"。
 
 ## 集成建议（N150）
 
-1. **VAD 切段**：复用/替换为 silero-vad（ONNX，2.2 MB；纯 Go 可加载，需补分块/状态/阈值）
-   或能量/静音 VAD；单段 ≤10–15 s，最长 30 s 兜底；短句原样；静音返回空。
+1. **VAD 切段**：已提供 `stt/vad`（Silero VAD v5 纯 Go + 能量回退）与 `LongTranscriber`；
+   `voice-api`/`wyoming-bridge` 已接入（默认长音频分段，单段 ≤10 s）；N150 复制
+   `silero_vad.onnx`（2.2 MB）到模型目录的 `vad/` 或父目录 `vad/` 即可自动发现，缺模型时回退能量。
+   短音频（≤10 s）原样单段，不改变旧行为；上游无需再强制切段，但超长静音会被跳过。
 2. **输入**：HA 直接传 PCM（16 kHz、mono、s16le/float32→int16 转换）；Web 端改用浏览器
    PCM 录制/上传，或保留 ffmpeg 仅做 WebM→16k mono PCM 网关转码（非纯 Go 依赖）。
 3. **队列与并发**：单 Recognizer + 串行队列（并发 1）；超时/队列上限/降级；指标记录 RTF/RSS。

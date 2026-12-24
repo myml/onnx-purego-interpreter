@@ -472,6 +472,25 @@ func opSplit(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	}
 }
 
+// validateSplitSizes 校验 split 输入/属性的分块：数量与声明输出数一致（若已声明）、
+// 每块非负、总和等于被切分轴长度。旧版本与新版本执行同一校验，避免静默越界。
+func validateSplitSizes(splits []int, nOut, axisSize int, source string) error {
+	if nOut > 0 && len(splits) != nOut {
+		return fmt.Errorf("Split: %s has %d split sizes but node declares %d outputs", source, len(splits), nOut)
+	}
+	sum := 0
+	for i, s := range splits {
+		if s < 0 {
+			return fmt.Errorf("Split: %s[%d]=%d must be non-negative", source, i, s)
+		}
+		sum += s
+	}
+	if sum != axisSize {
+		return fmt.Errorf("Split: %s sums to %d, want axis size %d", source, sum, axisSize)
+	}
+	return nil
+}
+
 func splitDense[T tensor.Numeric](x *tensor.Dense[T], node *ir.Node, inputs []tensor.Tensor, axis int) ([]tensor.Tensor, error) {
 	shape := x.Shape()
 	ndim := shape.NDim()
@@ -484,36 +503,51 @@ func splitDense[T tensor.Numeric](x *tensor.Dense[T], node *ir.Node, inputs []te
 	axisSize := shape[axis]
 
 	var splits []int
+	nOut := len(node.Outputs)
+	// num_outputs 是 Split-18 新增属性；旧版本忽略它，保持旧语义；未知版本按存在处理。
+	numOutputsProvided := (node.OpsetVersion <= 0 || node.OpsetVersion >= 18) && node.Attrs["num_outputs"] != nil
+
+	// 1) split 输入（Split-13+ 的可选输入）：存在即生效，长度/取值不合法必须显式报错，
+	// 不能静默回退到 num_outputs 或输出数。
 	if len(inputs) > 1 && inputs[1] != nil {
-		if sp, ok := inputs[1].(*tensor.Dense[int64]); ok {
-			for _, v := range sp.Data() {
-				splits = append(splits, int(v))
-			}
+		if numOutputsProvided {
+			return nil, fmt.Errorf("Split: 'split' input and 'num_outputs' attribute must not both be specified")
+		}
+		sp, ok := inputs[1].(*tensor.Dense[int64])
+		if !ok {
+			return nil, fmt.Errorf("Split: split input must be int64, got %T", inputs[1])
+		}
+		for _, v := range sp.Data() {
+			splits = append(splits, int(v))
+		}
+		if err := validateSplitSizes(splits, nOut, axisSize, "split input"); err != nil {
+			return nil, err
+		}
+	} else if _, hasSplitAttr := node.Attrs["split"]; hasSplitAttr {
+		// 2) split 属性（旧版本布局；Split-13 起被输入取代）。
+		for _, v := range node.GetAttrInts("split", nil) {
+			splits = append(splits, int(v))
+		}
+		if err := validateSplitSizes(splits, nOut, axisSize, "split attribute"); err != nil {
+			return nil, err
 		}
 	}
+
 	if len(splits) == 0 {
-		attrSplits := node.GetAttrInts("split", nil)
-		if attrSplits != nil {
-			for _, v := range attrSplits {
-				splits = append(splits, int(v))
-			}
-		}
-	}
-	if len(splits) == 0 {
+		// 3) num_outputs（Split-18）或按声明输出数回退。
 		numOutputs := 0
-		// num_outputs 是 Split-18 新增属性；旧版本忽略它，保持旧语义；未知版本按存在处理。
-		if (node.OpsetVersion <= 0 || node.OpsetVersion >= 18) && node.Attrs["num_outputs"] != nil {
+		if numOutputsProvided {
 			numOutputs = int(node.GetAttrInt("num_outputs", 0))
 			if numOutputs <= 0 {
 				return nil, fmt.Errorf("Split: num_outputs must be positive, got %d", numOutputs)
 			}
-			if n := len(node.Outputs); n > 0 && n != numOutputs {
-				return nil, fmt.Errorf("Split: num_outputs=%d does not match %d declared outputs", numOutputs, n)
+			if nOut > 0 && nOut != numOutputs {
+				return nil, fmt.Errorf("Split: num_outputs=%d does not match %d declared outputs", numOutputs, nOut)
 			}
 		}
 		newSemantics := node.OpsetVersion >= 18 || (node.OpsetVersion <= 0 && numOutputs > 0)
 		if numOutputs == 0 {
-			numOutputs = len(node.Outputs)
+			numOutputs = nOut
 			if numOutputs == 0 {
 				numOutputs = 2
 			}
