@@ -14,9 +14,9 @@ import (
 
 const (
 	// 默认模型目录来自本次调研的本机产物；可用 SENSEVOICE_MODEL_DIR 覆盖。
-	defaultModelDir = "/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+	defaultModelDir = ""
 	// 默认音频目录（13.6 s 长音频等）；可用 SENSEVOICE_AUDIO_DIR 覆盖。
-	defaultAudioDir = "/root/n150/work/models/sensevoice/audios"
+	defaultAudioDir = ""
 	testdataDir     = "testdata"
 )
 

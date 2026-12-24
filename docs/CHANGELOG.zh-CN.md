@@ -13,7 +13,7 @@
 
 ## 2026-12-25（第十八阶段：文档脱敏/统一、CI 基准门禁、ASR VAD 流式会话与资源保护）
 
-- **文档/隐私**：新增 git 忽略的 `docs/LOCAL_ENV.local.md` 保存真实内网 IP、SSH 命令、本地路径、生产 SHA/备份；仓库文档统一占位符 `$N150_HOST`/`$N150_USER`/`$LOCAL_REPO` 等；Web UI 页脚改为 `window.location.hostname` 动态显示，移除硬编码 IP。清理 README/部署/包 README 中过时的“未切生产/不写汇编/未实时/no-go”等阶段结论，统一指向当前状态与 CHANGELOG（历史细节保留在 CHANGELOG 和部署历史章节）。
+- **文档/隐私**：新增 git 忽略的 `docs/LOCAL_ENV.local.md` 保存真实内网 IP、SSH 命令、本地路径、生产 SHA/备份；测试/示例代码中的本地模型路径硬编码改为环境变量或占位符；仓库文档统一占位符 `$N150_HOST`/`$N150_USER`/`$LOCAL_REPO` 等；Web UI 页脚改为 `window.location.hostname` 动态显示，移除硬编码 IP。清理 README/部署/包 README 中过时的“未切生产/不写汇编/未实时/no-go”等阶段结论，统一指向当前状态与 CHANGELOG（历史细节保留在 CHANGELOG 和部署历史章节）。
 - **CI/门禁**：`.github/workflows/ci.yml` 加入 `feat/opset18` 触发、默认构建 race（tensor/onnx/cmd bridge）、`git diff --check`、linux/arm64 测试交叉编译、`benchmark-gate` job；新增 `scripts/bench-gate.sh` 与 K=11 5x16 Go/asm 基准（无 AVX2/FMA 自动 skip）。本机 asm 中位 733.7ns vs Go 1328ns（约为 Go 的 0.552x）通过。
 - **ASR 流式会话**：新增 `stt/vad.Stream` 在线 Silero VAD（持久 LSTM state/context、静音/最大段长分段、Flush、VAD 失败/漏检能量覆盖）；`cmd/wyoming-bridge` 新增 `/api/asr/stream` 创建、`/{id}/chunk` raw PCM16LE、`/{id}/finish`、DELETE 取消；Web UI 改为 Web Audio PCM 采集/重采样 + 0.5s 块上传 + 累计文本，**移除前端固定每 2 秒切分**。
 - **兜底与资源保护**：流式 UI 静音阈值 0.6s、连续语音 max 4s；VAD 判静音但 RMS≥max(0.005,4×EnergyAbsFloor) 连续 4 帧能量覆盖；`finish` 无任何文本但整段 RMS≥0.001 时整段兜底，纯静音不触发；单会话 ≤60s、活跃会话 ≤8、空闲 2min 过期；UI ASR/TTS 非阻塞并发槽位，忙时 429+Retry-After；`/api/asr` 上传 25MB/最长 60s；HTTP Server 加 ReadTimeout 120s/MaxHeaderBytes/客户端取消传递。旧 `/api/asr`、`/api/tts`、`/api/settings` 与 Wyoming/voice-api 协议/端点保持兼容（新增 429 与 60s 上限）。

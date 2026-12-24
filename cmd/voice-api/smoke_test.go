@@ -23,8 +23,8 @@ import (
 // 运行（建议单独进程，配合 GOMEMLIMIT 限制内存；只跑短文本与 2 s 音频）：
 //
 //	VOICE_API_SMOKE=1 GOMEMLIMIT=3GiB \
-//	  MELOTTS_MODEL_DIR=/root/n150/work/tts-model \
-//	  SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+//	  MELOTTS_MODEL_DIR=$LOCAL_WORK/tts-model \
+//	  SENSEVOICE_MODEL_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
 //	  go test ./cmd/voice-api -run TestSmokeRealBackends -v -count=1 -timeout 10m
 //
 // 可用环境变量：
@@ -168,7 +168,7 @@ func TestSmokeRealBackends(t *testing.T) {
 		t.Run("asr-long", func(t *testing.T) {
 			audioDir := strings.TrimSpace(os.Getenv("SENSEVOICE_AUDIO_DIR"))
 			if audioDir == "" {
-				audioDir = "/root/n150/work/models/sensevoice/audios"
+				audioDir = os.Getenv("SENSEVOICE_AUDIO_DIR")
 			}
 			longPath := strings.TrimSpace(os.Getenv("VOICE_API_SMOKE_LONG_WAV"))
 			if longPath == "" {

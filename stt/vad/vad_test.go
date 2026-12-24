@@ -122,12 +122,12 @@ func testVADModelPath(t *testing.T) string {
 	}
 	dir := strings.TrimSpace(os.Getenv("SENSEVOICE_MODEL_DIR"))
 	if dir == "" {
-		dir = "/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+		dir = os.Getenv("SENSEVOICE_MODEL_DIR")
 	}
 	if p := DiscoverModelPath(dir); p != "" {
 		return p
 	}
-	if p := "/root/n150/work/models/sensevoice/vad/silero_vad.onnx"; func() bool {
+	if p := os.Getenv("SILERO_VAD_MODEL"); func() bool {
 		st, err := os.Stat(p)
 		return err == nil && !st.IsDir()
 	}() {
@@ -142,7 +142,7 @@ func testZhWAV(t *testing.T) string {
 	t.Helper()
 	dir := strings.TrimSpace(os.Getenv("SENSEVOICE_MODEL_DIR"))
 	if dir == "" {
-		dir = "/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+		dir = os.Getenv("SENSEVOICE_MODEL_DIR")
 	}
 	p := filepath.Join(dir, "test_wavs", "zh.wav")
 	if _, err := os.Stat(p); err != nil {

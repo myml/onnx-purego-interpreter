@@ -96,8 +96,8 @@ func TestBuildGoVADConfig(t *testing.T) {
 // 运行（int8 + 独立进程 + GOMEMLIMIT；42 s 分段后本机峰值约 3.0 GB，整段约 9.8 GB）：
 //
 //	BRIDGE_GO_LONG_SMOKE=1 GOMEMLIMIT=3GiB \
-//	SENSEVOICE_SMOKE_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
-//	SENSEVOICE_LONG_WAV=/root/n150/work/models/sensevoice/audios/long_3x13s_42s.wav \
+//	SENSEVOICE_SMOKE_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+//	SENSEVOICE_LONG_WAV=$LOCAL_WORK/models/sensevoice/audios/long_3x13s_42s.wav \
 //	go test ./cmd/wyoming-bridge -run '^TestGoASRLongSmoke$' -v -count=1 -timeout 10m
 //
 // 断言：经 bridge 的 transcribeGo（Wyoming/Web UI 都走它）对 42 s/13.6 s 音频输出与整段基线
@@ -112,7 +112,7 @@ func TestGoASRLongSmoke(t *testing.T) {
 		dir = strings.TrimSpace(os.Getenv("SENSEVOICE_MODEL_DIR"))
 	}
 	if dir == "" {
-		dir = "/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+		dir = os.Getenv("SENSEVOICE_MODEL_DIR")
 	}
 	modelSel := strings.TrimSpace(os.Getenv("SENSEVOICE_LONG_MODEL"))
 	if modelSel == "" {
@@ -127,7 +127,7 @@ func TestGoASRLongSmoke(t *testing.T) {
 	}
 	audioDir := strings.TrimSpace(os.Getenv("SENSEVOICE_AUDIO_DIR"))
 	if audioDir == "" {
-		audioDir = "/root/n150/work/models/sensevoice/audios"
+		audioDir = os.Getenv("SENSEVOICE_AUDIO_DIR")
 	}
 	audioPath := strings.TrimSpace(os.Getenv("SENSEVOICE_LONG_WAV"))
 	if audioPath == "" {

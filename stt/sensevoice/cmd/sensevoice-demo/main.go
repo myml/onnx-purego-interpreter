@@ -4,7 +4,7 @@
 // 用法：
 //
 //	go run ./stt/sensevoice/cmd/sensevoice-demo \
-//	  -model-dir /root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+//	  -model-dir $LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
 //	  -model int8 -wav /path/to/16k_mono.wav
 //
 // 注意：本工具不做重采样；WAV 必须是 16 kHz、单声道/立体声、16-bit PCM。

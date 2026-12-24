@@ -421,7 +421,7 @@ const constLongPhrase = "人工智能语音合成技术近年来发展迅速已�
 // 运行（必须使用独立进程 + GOMEMLIMIT；建议 int8；不要跑 fp32 42 s 整段）：
 //
 //	SENSEVOICE_LONG=1 GOMEMLIMIT=4GiB \
-//	SENSEVOICE_MODEL_DIR=/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
+//	SENSEVOICE_MODEL_DIR=$LOCAL_WORK/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
 //	SENSEVOICE_LONG_MODEL=int8 \
 //	go test ./stt/sensevoice -run '^TestLongAudioReal$' -v -count=1 -timeout 10m
 //
@@ -440,7 +440,7 @@ func TestLongAudioReal(t *testing.T) {
 	}
 	dir := strings.TrimSpace(os.Getenv("SENSEVOICE_MODEL_DIR"))
 	if dir == "" {
-		dir = "/root/n150/work/models/sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+		dir = os.Getenv("SENSEVOICE_MODEL_DIR")
 	}
 	model := strings.TrimSpace(os.Getenv("SENSEVOICE_LONG_MODEL"))
 	if model == "" {
@@ -456,7 +456,7 @@ func TestLongAudioReal(t *testing.T) {
 
 	audioDir := strings.TrimSpace(os.Getenv("SENSEVOICE_AUDIO_DIR"))
 	if audioDir == "" {
-		audioDir = "/root/n150/work/models/sensevoice/audios"
+		audioDir = os.Getenv("SENSEVOICE_AUDIO_DIR")
 	}
 	audioPath := strings.TrimSpace(os.Getenv("SENSEVOICE_LONG_WAV"))
 	if audioPath == "" {
@@ -488,7 +488,7 @@ func TestLongAudioReal(t *testing.T) {
 		cfg.VADModelPath = vad.DiscoverModelPath(dir)
 	}
 	if cfg.VADModelPath == "" {
-		if p := "/root/n150/work/models/sensevoice/vad/silero_vad.onnx"; func() bool {
+		if p := os.Getenv("SILERO_VAD_MODEL"); func() bool {
 			st, e := os.Stat(p)
 			return e == nil && !st.IsDir()
 		}() {
