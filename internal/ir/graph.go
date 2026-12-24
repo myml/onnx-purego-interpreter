@@ -34,7 +34,7 @@ type Node struct {
 	OpType       string
 	Name         string
 	Domain       string
-	OpsetVersion int64    // opset version for this node's domain
+	OpsetVersion int64    // 所属 domain 的 opset 版本；未知时为 UnknownOpset(-1)，见 <0 判断
 	Inputs       []string // input tensor names; empty string = optional/absent
 	Outputs      []string
 	Attrs        map[string]AttrValue
@@ -127,13 +127,19 @@ type Graph struct {
 }
 
 // OpsetVersion returns the opset version for the given domain (empty string = default ONNX domain).
+// 域会按 CanonicalDomain 归一化（"ai.onnx" 与 "" 视为同一默认域）；
+// 若模型未导入该域，返回 UnknownOpset(-1)，不再用 0 表示"未知"。
 func (g *Graph) OpsetVersion(domain string) int64 {
+	if g == nil {
+		return UnknownOpset
+	}
+	canonical := CanonicalDomain(domain)
 	for _, o := range g.Opsets {
-		if o.Domain == domain {
+		if CanonicalDomain(o.Domain) == canonical {
 			return o.Version
 		}
 	}
-	return 0
+	return UnknownOpset
 }
 
 func (g *Graph) String() string {

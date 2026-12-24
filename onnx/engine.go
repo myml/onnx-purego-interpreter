@@ -48,6 +48,15 @@ type Session struct {
 	Profiler      *Profiler
 	observers     observerList
 	warnings      []string // opset compatibility warnings
+
+	// 会话级随机数上下文：避免依赖全局 RNG，并支持 WithRandomSeed 复现。
+	randomBaseSeed uint64
+	randomFixed    bool
+	randomRun      uint64
+	randomNodeIDs  map[*ir.Node]int
+
+	// 模型顶层 metadata_props 的键值副本，供上层运行时读取配置。
+	metadata map[string]string
 }
 
 // Warnings returns opset compatibility warnings detected during session creation.
@@ -88,6 +97,10 @@ func NewSessionWithOptions(onnxBytes []byte, opts ...SessionOption) (*Session, e
 	if err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
+	metadata := make(map[string]string, len(m.GetMetadataProps()))
+	for _, kv := range m.GetMetadataProps() {
+		metadata[kv.GetKey()] = kv.GetValue()
+	}
 	emitStage("reader.decode", t0, "")
 
 	t0 = time.Now()
@@ -108,7 +121,13 @@ func NewSessionWithOptions(onnxBytes []byte, opts ...SessionOption) (*Session, e
 	if err := analysis.ValidateGraph(g); err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
-	opsetWarnings := analysis.ValidateOpsetCompatibility(g)
+	// 严格 opset/domain 校验：不支持的算子/域、缺失/冲突的 opset、明显的版本语义
+	// 矛盾会在加载期返回错误；未覆盖的 opset 18 语义仅作为 warning 记录。
+	opsetReport := analysis.ValidateModelOpsets(g, analysis.DefaultOpsetPolicy())
+	if err := opsetReport.Err(); err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	opsetWarnings := opsetReport.WarningStrings()
 	emitStage("analysis.validate.pre", t0, "")
 
 	t0 = time.Now()
@@ -143,6 +162,15 @@ func NewSessionWithOptions(onnxBytes []byte, opts ...SessionOption) (*Session, e
 	}
 	emitStage("lowering.prepare", t0, fmt.Sprintf("order=%d instructions=%d slots=%d", len(build.Order), len(build.Plan.Instructions), build.Plan.SlotCount))
 
+	baseSeed := cfg.randomSeed
+	fixedRandom := cfg.randomSeedSet
+	if !fixedRandom {
+		baseSeed = randomSessionSeed()
+	}
+	randomIDs := make(map[*ir.Node]int)
+	nextRandomID := 0
+	collectRandomNodeIDs(g, randomIDs, &nextRandomID)
+
 	return &Session{
 		frontendModel: fm,
 		graph:         g,
@@ -155,6 +183,10 @@ func NewSessionWithOptions(onnxBytes []byte, opts ...SessionOption) (*Session, e
 		Profiler:      profiler,
 		observers:     observers,
 		warnings:      opsetWarnings,
+		randomBaseSeed: baseSeed,
+		randomFixed:    fixedRandom,
+		randomNodeIDs:  randomIDs,
+		metadata:       metadata,
 	}, nil
 }
 
@@ -256,6 +288,7 @@ func (s *Session) WritePlanJSON(path string) error {
 // RunDebug executes the model and returns all intermediate tensor values for debugging.
 // モデルを実行し、デバッグ用に全中間テンソル値を返す。
 func (s *Session) RunDebug(inputs map[string]tensor.Tensor) (map[string]tensor.Tensor, error) {
+	s.beginRun()
 	if s.plan != nil {
 		return s.runCompiledDebug(inputs)
 	}
@@ -371,6 +404,7 @@ func (s *Session) RunWithNames(inputs map[string]tensor.Tensor) (map[string]tens
 	if err := s.validateInputNames(inputs); err != nil {
 		return nil, err
 	}
+	s.beginRun()
 	if s.plan != nil {
 		return s.runCompiled(inputs)
 	}
@@ -493,5 +527,5 @@ func (s *Session) executeNode(ctx *executionContext, node *ir.Node, nodeInputs [
 	if opFunc == nil {
 		return nil, fmt.Errorf("engine: unsupported op %q (node %s)", opKey, node.Name)
 	}
-	return opFunc(node, nodeInputs)
+	return opFunc(s.nodeForExecution(node), nodeInputs)
 }

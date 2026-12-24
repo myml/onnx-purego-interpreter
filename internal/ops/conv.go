@@ -36,7 +36,7 @@ var activeConvConfig *KernelConfig
 // 無効時は microkernel/パッキング/列並列を使わず単純ループで計算する。
 func convGemmF32(A, B, C []float32, M, N, K int) {
 	if activeConvConfig.TiledGEMMEnabled() {
-		gemmF32(A, B, C, M, N, K)
+		gemmF32Auto(A, B, C, M, N, K, activeConvConfig)
 	} else {
 		gemmF32Simple(A, B, C, M, N, K)
 	}
@@ -44,7 +44,7 @@ func convGemmF32(A, B, C []float32, M, N, K int) {
 
 func convGemmF32WithBias(A, B, C []float32, M, N, K int, bias []float32) {
 	if activeConvConfig.TiledGEMMEnabled() {
-		gemmF32WithBias(A, B, C, M, N, K, bias)
+		gemmF32WithBiasAuto(A, B, C, M, N, K, bias, activeConvConfig)
 		return
 	}
 	gemmF32Simple(A, B, C, M, N, K)
@@ -59,7 +59,7 @@ func convGemmF32WithBias(A, B, C []float32, M, N, K int, bias []float32) {
 
 func convGemmF32ParallelCols(A, B, C []float32, M, N, K, maxWorkers int) {
 	if activeConvConfig.TiledGEMMEnabled() {
-		gemmF32ParallelCols(A, B, C, M, N, K, maxWorkers)
+		gemmF32ParallelColsAuto(A, B, C, M, N, K, maxWorkers, activeConvConfig)
 		return
 	}
 	gemmF32Simple(A, B, C, M, N, K)
@@ -271,7 +271,7 @@ func opConvTranspose(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, er
 		if len(inputs) > 2 && inputs[2] != nil {
 			b = inputs[2].(*tensor.Dense[float32])
 		}
-		out, err := convTranspose2d(x, w, b, node)
+		out, err := convTranspose(x, w, b, node)
 		if err != nil {
 			return nil, fmt.Errorf("ConvTranspose: %w", err)
 		}
@@ -282,7 +282,7 @@ func opConvTranspose(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, er
 		if len(inputs) > 2 && inputs[2] != nil {
 			b = inputs[2].(*tensor.Dense[float64])
 		}
-		out, err := convTranspose2d(x, w, b, node)
+		out, err := convTranspose(x, w, b, node)
 		if err != nil {
 			return nil, fmt.Errorf("ConvTranspose: %w", err)
 		}
@@ -697,6 +697,108 @@ func convIm2colGemmStripsF32(
 		}()
 	}
 	wg.Wait()
+}
+
+// convTranspose 根据输入张量维度选择 1-D 或 2-D 转置卷积实现。
+// 目前的模型（MeloTTS 的 VITS 解码器）使用 1-D 转置卷积做波形上采样。
+func convTranspose[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *ir.Node) (*tensor.Dense[T], error) {
+	switch {
+	case x.Shape().NDim() == 3 && w.Shape().NDim() == 3:
+		return convTranspose1d(x, w, b, node)
+	case x.Shape().NDim() == 4 && w.Shape().NDim() == 4:
+		return convTranspose2d(x, w, b, node)
+	default:
+		return nil, fmt.Errorf("requires matching 3D (1-D conv) or 4D (2-D conv) input and weight, got %v and %v", x.Shape(), w.Shape())
+	}
+}
+
+// convTranspose1d 实现 ONNX ConvTranspose 的一维版本。
+// 输入布局 [N, C, L]，权重布局 [C, OC/group, K]，输出布局 [N, OC, outL]。
+func convTranspose1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *ir.Node) (*tensor.Dense[T], error) {
+	xShape := x.Shape() // [N, C, L]
+	wShape := w.Shape() // [C, OC/group, K]
+	if xShape.NDim() != 3 || wShape.NDim() != 3 {
+		return nil, fmt.Errorf("convTranspose1d requires 3D input and weight, got %v and %v", xShape, wShape)
+	}
+	N, C, L := xShape[0], xShape[1], xShape[2]
+	if wShape[0] != C {
+		return nil, fmt.Errorf("convTranspose1d channel mismatch: input %d vs weight %d", C, wShape[0])
+	}
+	group := int(node.GetAttrInt("group", 1))
+	if group <= 0 || C%group != 0 {
+		return nil, fmt.Errorf("convTranspose1d invalid group %d for %d input channels", group, C)
+	}
+	icPerGroup := C / group
+	ocPerGroup := wShape[1]
+	OC := ocPerGroup * group
+	K := wShape[2]
+	if K <= 0 || L < 0 {
+		return nil, fmt.Errorf("convTranspose1d invalid input shape %v or kernel shape %v", xShape, wShape)
+	}
+
+	strides := node.GetAttrInts("strides", []int64{1})
+	stride := int(strides[0])
+	dilations := node.GetAttrInts("dilations", []int64{1})
+	dilation := int(dilations[0])
+	if stride <= 0 || dilation <= 0 {
+		return nil, fmt.Errorf("convTranspose1d requires positive stride and dilation")
+	}
+	pads := normalizePads(node.GetAttrInts("pads", nil), 1)
+	padLeft, padRight := int(pads[0]), int(pads[1])
+	outPads := normalizePads(node.GetAttrInts("output_padding", nil), 1)
+	outPad := int(outPads[0])
+	outL := stride*(L-1) + outPad + (K-1)*dilation + 1 - padLeft - padRight
+	if outShapeAttr := node.GetAttrInts("output_shape", nil); len(outShapeAttr) == 1 {
+		outL = int(outShapeAttr[0])
+	}
+	if outL < 0 {
+		return nil, fmt.Errorf("convTranspose1d computed negative output length %d", outL)
+	}
+
+	outShape := tensor.Shape{N, OC, outL}
+	outData := make([]T, outShape.Size())
+	xData, wData := x.Data(), w.Data()
+	var biasData []T
+	if b != nil {
+		biasData = b.Data()
+		if len(biasData) != OC {
+			return nil, fmt.Errorf("convTranspose1d bias length %d does not match output channels %d", len(biasData), OC)
+		}
+	}
+
+	// 直接散射实现：先按通道填充 bias，再把每个输入位置乘权重累加到输出。
+	for n := 0; n < N; n++ {
+		for oc := 0; oc < OC; oc++ {
+			base := (n*OC + oc) * outL
+			if biasData != nil {
+				for p := 0; p < outL; p++ {
+					outData[base+p] = biasData[oc]
+				}
+			}
+		}
+	}
+	for n := 0; n < N; n++ {
+		for g := 0; g < group; g++ {
+			for ocLocal := 0; ocLocal < ocPerGroup; ocLocal++ {
+				oc := g*ocPerGroup + ocLocal
+				for icLocal := 0; icLocal < icPerGroup; icLocal++ {
+					ic := g*icPerGroup + icLocal
+					for inPos := 0; inPos < L; inPos++ {
+						xv := xData[(n*C+ic)*L+inPos]
+						for k := 0; k < K; k++ {
+							outPos := inPos*stride - padLeft + k*dilation
+							if outPos < 0 || outPos >= outL {
+								continue
+							}
+							outData[(n*OC+oc)*outL+outPos] += xv * wData[(ic*ocPerGroup+ocLocal)*K+k]
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return tensor.NewDense[T](outShape, outData), nil
 }
 
 func convTranspose2d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *ir.Node) (*tensor.Dense[T], error) {

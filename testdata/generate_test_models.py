@@ -1829,6 +1829,35 @@ def gen_identity_graph_output():
     save_test_case("identity_graph_output", model, {"X": x}, run_ort(model, {"X": x}))
 
 
+
+
+def gen_random_session():
+    """RandomNormalLike 会话级种子回归模型：一个显式节点 seed、两个无 seed 节点。
+
+    该模型不做 ORT 逐元素对比（随机数实现不要求与 ORT 相同），由 Go 测试验证：
+    固定 WithRandomSeed 时多次 Run 一致、不同会话种子不同、无 seed 时默认随机每 Run 变化。
+    """
+    x = helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 4])
+    nodes = [
+        helper.make_node("RandomNormalLike", ["X"], ["explicit"], name="/random/explicit",
+                         dtype=TensorProto.FLOAT, seed=123.0),
+        helper.make_node("RandomNormalLike", ["X"], ["implicit_a"], name="/random/implicit_a",
+                         dtype=TensorProto.FLOAT),
+        helper.make_node("RandomNormalLike", ["X"], ["implicit_b"], name="/random/implicit_b",
+                         dtype=TensorProto.FLOAT),
+    ]
+    outputs = [
+        helper.make_tensor_value_info("explicit", TensorProto.FLOAT, [1, 4]),
+        helper.make_tensor_value_info("implicit_a", TensorProto.FLOAT, [1, 4]),
+        helper.make_tensor_value_info("implicit_b", TensorProto.FLOAT, [1, 4]),
+    ]
+    graph = helper.make_graph(nodes, "random_session", [x], outputs)
+    model = make_model_simple(graph)
+    d = os.path.join(BASE, "random", "session")
+    os.makedirs(d, exist_ok=True)
+    onnx.save(model, os.path.join(d, "model.onnx"))
+
+
 if __name__ == "__main__":
     generators = [
         gen_add_broadcast, gen_sub_div, gen_matmul_2d, gen_gemm_bias,
@@ -1870,6 +1899,8 @@ if __name__ == "__main__":
         gen_tree_ensemble_classifier_binary, gen_tree_ensemble_classifier_multi,
         gen_tree_ensemble_regressor_as_tensor, gen_tree_ensemble_regressor_min,
         gen_tree_ensemble_regressor_max, gen_ml_zipmap, gen_identity_graph_output,
+        # 会话级随机种子回归（不与 ORT 对比数值）
+        gen_random_session,
     ]
     for gen in generators:
         name = gen.__name__.replace("gen_", "")

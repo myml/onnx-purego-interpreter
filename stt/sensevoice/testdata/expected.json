@@ -1,0 +1,61 @@
+{
+  "zh": {
+    "wav": "test_wavs/zh.wav",
+    "duration_s": 5.59,
+    "noitn": "开饭时间早上九点至下午五点",
+    "itn": "开饭时间早上9点至下午5点。",
+    "language": "zh",
+    "emotion": "NEUTRAL",
+    "event": "Speech"
+  },
+  "en": {
+    "wav": "test_wavs/en.wav",
+    "duration_s": 7.15,
+    "fp32_noitn": "the tribal chieftain called for the boy and presented him with fifty pieces of gold",
+    "int8_noitn": "the tribal chieftain called for the boy and presented him with fifty pieces of code",
+    "language": "en",
+    "emotion": "NEUTRAL",
+    "event": "Speech"
+  },
+  "zh_2s": {
+    "samples": 32000,
+    "noitn": "开饭时间",
+    "language": "zh",
+    "emotion": "NEUTRAL",
+    "event": "Speech",
+    "itn": "开饭时间。",
+    "noitn_lang_zh": "开饭时间早",
+    "_comment_lang_zh": "说明：同一 2s 片段在 language=zh 时模型多输出一个“早”字（language hint 会影响边界解码，见 README）；默认 auto 时为 noitn。"
+  },
+  "features": {
+    "zh_feat_noitn.bin": {
+      "T": 93,
+      "D": 560
+    },
+    "zh_feat_itn.bin": {
+      "T": 93,
+      "D": 560
+    },
+    "zh_feat_2s.bin": {
+      "T": 33,
+      "D": 560
+    },
+    "en_feat_noitn.bin": {
+      "T": 119,
+      "D": 560
+    },
+    "tone": {
+      "samples": 8000,
+      "fbank_frames": 48,
+      "fbank_dim": 80,
+      "lfr_frames": 8,
+      "lfr_dim": 560,
+      "formula": "int16(round((0.35*sin(2*pi*440*t/sr)+0.20*sin(2*pi*1500*t/sr)+0.05*sin(2*pi*3000*t/sr))*32767))"
+    }
+  },
+  "cmvn": {
+    "feature_dim": 80,
+    "lfr_window_size": 7,
+    "lfr_window_shift": 6
+  }
+}

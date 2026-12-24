@@ -125,10 +125,7 @@ func Compile(g *ir.Graph, order []*ir.Node, reg *ops.Registry, inits map[string]
 	maxInputs := 0
 	instructions := make([]Instruction, 0, len(order))
 	for _, node := range order {
-		opKey := node.OpType
-		if node.Domain != "" {
-			opKey = node.Domain + "::" + node.OpType
-		}
+		opKey := opKeyFor(node)
 		opFunc := reg.Lookup(opKey)
 		if opFunc == nil {
 			return nil, fmt.Errorf("lowering: unsupported op %q (node %s)", opKey, node.Name)

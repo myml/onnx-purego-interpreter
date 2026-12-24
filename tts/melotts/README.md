@@ -1,0 +1,258 @@
+# MeloTTS 纯 Go 运行时（`tts/melotts`）
+
+本包用纯 Go 复刻 N150 当前 MeloTTS（`vits-melo-tts-zh_en`）的**文本前端 + ONNX 推理 + 后处理**，
+不依赖 cgo、OpenFST C++、Python、jieba、BERT 或拼音库。ONNX 推理复用本仓库的
+`onnx`/`tensor` 包。
+
+当前实现与 sherpa-onnx 2.0.4（N150 `/opt/light-tts/melo-tts-api/app.py` 的配置）对齐：
+
+| 参数 | 默认值 |
+|---|---|
+| 模型 | `model.onnx`（FP32；`model.int8.onnx` 不使用） |
+| 词表/发音 | `lexicon.txt`（195,828 条）、`tokens.txt`（112 token） |
+| 规则 FST 顺序 | `date.fst` → `number.fst` → `phone.fst` → `new_heteronym.fst` |
+| 采样率 | 44100 Hz（读取模型 metadata） |
+| `noise_scale` / `noise_scale_w` | 0.667 / 0.8 |
+| `length_scale` / `speed` | 1.0 / 1.0（`speed != 1` 时按 sherpa 语义覆盖为 `1/speed`） |
+| `sid` | 1（`n_speakers==1` 时强制用 metadata `speaker_id`） |
+| 句级处理 | 每句一次模型调用（等价 `max_num_sentences=1`） |
+| `silence_scale` | 0.2（sherpa `GeneratedAudio::ScaleSilence`；1.0 关闭） |
+| `add_blank` | 1（`New` 从模型 metadata 读取） |
+
+模型目录中 `dict/`（jieba 词典）和 `model.int8.onnx` 不是纯 Go 路径的必需文件；当前
+`sherpa-onnx` 的 `MeloTtsLexicon` 也不使用 `dict/`。运行时只需
+`model.onnx`、`lexicon.txt`、`tokens.txt` 和 4 个规则 FST（共约 177MB）。
+
+## 资产
+
+以 N150 为准的目录：`/opt/light-tts/models/vits-melo-tts-zh_en`（本机副本：
+`/root/n150/work/tts-model`）。包只读取文件，不写目录。
+
+- `model.onnx`：170,429,550B，IR 8 / opset 18，输入
+  `x` int64[1,L]、`x_lengths` int64[1]、`tones` int64[1,L]、`sid` int64[1]、
+  `noise_scale`/`length_scale`/`noise_scale_w` float32[1]；输出 `y` float32[1,1,T]。
+- `lexicon.txt`：`词 phone… tone…`；`tokens.txt`：音素/标点 ID。
+- 4 个规则 FST：OpenFST `StdVectorFst`（`fsttype=vector`, `arctype=standard`）二进制；
+  本包内置最小读取器与乘积图最短路，见 `fst.go`。
+
+## 快速开始
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/Kazuhito00/onnx-purego-interpreter/onnx"
+	"github.com/Kazuhito00/onnx-purego-interpreter/tts/melotts"
+)
+
+func main() {
+	const modelDir = "/root/n150/work/tts-model"
+
+	// 可选：固定随机噪声，使同一 Session 的多次合成可复现。
+	synth, err := melotts.New(modelDir,
+		melotts.WithSessionOptions(onnx.WithRandomSeed(42)),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	res, err := synth.Synthesize("你好，世界。")
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("sr=%d samples=%d sentences=%d\n",
+		res.SampleRate, len(res.Samples), len(res.Sentences))
+	// res.Samples 为 44100Hz 单声道 float32（-1..1）；默认已做 silence_scale=0.2。
+	// 需要交给 PCM16/WAV/Wyoming 时自行裁剪/量化为 int16。
+	_ = os.Stdout
+}
+```
+
+### 可复现 / 原始波形对比
+
+- 固定随机：`New(dir, WithSessionOptions(onnx.WithRandomSeed(seed)))`，同一 Session 的每次
+  `Run` 由仓库的 `onnx` 随机种子机制派生，可逐次复现。
+- 关闭噪声：`Synthesize(text, WithSynthNoise(0, 0), WithSynthSilenceScale(1.0))`
+  得到与模型 raw 输出同口径的确定性波形（`y` 直接不缩放；`T` 与句数仍与 sherpa 一致）。
+- 与 sherpa 随机版对比时，**时长/样本数**必须一致（`samples = 512*sum(dur_ceil)`），
+  波形不应逐样本比较（噪声不同）；用 log-mel 余弦/ASR 回读等指标，详见
+  `/root/n150/work/tts-analysis.md`。
+- `WithSynthSpeed` 会覆盖 `length_scale`（与 sherpa 一致）；只设 `WithSynthLengthScale`
+  时按给定值使用。
+
+### 句级流式（Web / Wyoming）
+
+```go
+err := synth.SynthesizeStream("第一句。第二句。", func(c melotts.Chunk) error {
+	// c.Samples 是一句的 44100Hz float32 PCM；c.Final 表示最后一句。
+	// 注意：回调在 Session 锁内执行，不要在这里再次调用 Synthesize/Stream；
+	// 可复制 Samples 后异步发送。
+	sendToClient(c.Samples, c.Final)
+	return nil
+})
+```
+
+- 模型本身按句生成，没有模型级流式；首段延迟 ≈ 第一句推理时间。
+- 每个 `Chunk` 对应 `max_num_sentences=1` 的一次 `Process`（含该句的 `ScaleSilence`）。
+- `emit` 返回非 nil 错误会中止后续句子并原样返回；空 `emit` 返回 `ErrNilEmit`。
+- 整句 API 与流式 API 共用同一把互斥锁，串行使用 Session（`onnx.Session` 非并发安全）。
+
+### 前端单独使用
+
+```go
+fe, err := melotts.NewFrontend(modelDir) // 不加载 model.onnx
+sents, err := fe.Tokenize("你好，世界。")
+// sents: 每句 Text/Phones/Tones/X/XTones；X 为已加 blank 的模型输入。
+norm := fe.NormalizeText("今天是2026年12月24日。") // NFC + 规则 FST 后文本
+```
+
+`NewFrontend` 默认按 MeloTTS 的 `add_blank=1` 生成 `X/XTones`；`New` 会用模型 metadata
+覆盖该开关。仅支持当前 MMS/词典路径；不带 BERT/jieba/多语言接口。
+
+## Option / SynthOption
+
+构造选项（`New` / `NewFrontend`）：
+
+| Option | 说明 |
+|---|---|
+| `WithModelFile(path)` | 模型文件（默认 `model.onnx`）；可绝对路径 |
+| `WithLexiconFile(path)` / `WithTokensFile(path)` | 覆盖词典/token 文件 |
+| `WithRuleFSTs(names ...string)` | 覆盖规则 FST 与顺序；不传参数（空）禁用全部规则 |
+| `WithNoise(scale, scaleW)` | 默认 `noise_scale`/`noise_scale_w`（0.667/0.8） |
+| `WithLengthScale(v)` | 默认 `length_scale`（1.0） |
+| `WithSpeed(v)` | 默认语速（1.0，必须 >0） |
+| `WithSilenceScale(v)` | 默认静音压缩（0.2；1.0 不压缩） |
+| `WithSpeakerID(id)` | 仅多说话人模型生效；本模型 `n_speakers=1` 时按 sherpa 使用 metadata `speaker_id=1` |
+| `WithSessionOptions(opts ...onnx.SessionOption)` | 透传 `onnx` 选项（如 `onnx.WithRandomSeed`） |
+
+单次覆盖（`Synthesize` / `SynthesizeStream`）：
+
+`WithSynthSpeed`、`WithSynthLengthScale`、`WithSynthNoise`、`WithSynthSilenceScale`。
+`SynthOption` 零值合法（如 `WithSynthNoise(0, 0)`、`WithSynthSilenceScale(1.0)`）。
+
+## 前端行为（与 sherpa 2.0.4 对齐）
+
+1. **NFC**（`golang.org/x/text/unicode/norm`）→ 依次执行 4 个规则 FST。
+2. **小写 + 标点替换**：Unicode 简单小写；`：、；`→`,`，`。`→`.`，`？`→`?`，`！`→`!`。
+3. **切词**：UTF-8 码点 → 连续 ASCII 合并成词、空格丢弃、标点单列；保留 C++ 的
+   `MergeCharactersIntoWords` 规则（含德语/西语/法语变音与 `’` 特例）。
+4. **PhraseMatcher**：对非 ASCII 字母/标点开头的 word 贪心尝试最多 10 个 word，
+   取 lexicon 最长匹配；候选末字节不能是 ASCII 字母/标点。
+5. **lexicon 查表**：整词 → token（标点，tone=0）→ 逐字符/逐字节回退；OOV 静默丢弃
+   （与 sherpa 日志 `Ignore OOV` 对应）。`呣→母`、`嗯→恩` 的硬编码别名已实现。
+6. **切句**：加入 word 后若为 `. ! ? , 。 ！ ？ ，` 则结束当前句（标点保留在句内）；
+   末尾剩余非空成句。
+7. **AddBlank**：`x=[0,t0,0,t1,…,0]`，tones 同样插 0；`L=2*n_phones+1`。
+8. **模型参数**：`sid=1`、`noise_scale=0.667`、`noise_scale_w=0.8`、`length_scale=1/speed`
+   （speed≠1）、`x_lengths=L`；每句独立推理后拼接。
+9. **后处理**：`ScaleSilence(scale)`（默认 0.2）逐句执行；`std::isfinite` 检查；无重采样。
+
+### 已知行为/取舍（与 N150 当前服务一致，非 bug）
+
+- app.py 的规则顺序是 `date → number → phone → new_heteronym`。`number.fst` 先把数字
+  转中文，因此 `phone.fst` 对常见手机号**几乎不触发**（`13800138000` 读成
+  “一百三十八亿零一十三万八千”）；把 phone 放到 number 前（`WithRuleFSTs(...)` 或
+  改默认顺序）才会得到“幺三八…”。这是当前服务的行为，包默认复刻它。
+- `new_heteronym.fst` 插入 `#$|行长|$#`，但 sherpa 的 `MeloTtsLexicon` 不识别该标记
+  （按 OOV 丢弃）；对 `副行长` 会把正确词条拆成 `副+行(xíng)+长`。包默认复刻该行为；
+  如要修正，需要改前端/词典策略（当前未提供自动修正开关）。
+- 无规则时 `3.5` 的 `.` 会被当标点切句；默认规则链用 `number.fst` 转成“三点五”避免。
+- `Sentence.Text` 是**切词后保留的文本**（OOV 标记已省略），不是归一化全文；完整归一化
+  文本用 `Frontend.NormalizeText`。
+- `Synthesize` 在无 token 时返回 `ErrNoText`（sherpa 返回空音频/日志）；调用方应按
+  无文本处理。
+- `WithSynthLengthScale(<=0)` 即使 speed≠1 也会报 `ErrInvalidLengthScale`；sherpa 在
+  speed≠1 时会忽略 length_scale。默认/合法参数下行为一致；如需严格复刻可只设 speed。
+- 本模型是单说话人 zh_CN + English；`WithSpeakerID` 对 `n_speakers=1` 无效。没有
+  BERT/jieba/多语言/多说话人接口。
+
+### FST 实现与精确性
+
+- 读取：OpenFST `vector`/`standard` 二进制（header 66B；每状态 final float32 + 弧数 int64；
+  弧 16B：`ilabel,olabel,weight,nextstate`；0=epsilon；标签为 UTF-8 字节）。
+- 归一化：对固定输入构造 `(rule_state, input_pos)` 乘积图（规则 epsilon 输入弧不消耗
+  输入），按拓扑序松弛；等权路径由拓扑序决定（`(pos,state)` 最小堆），复刻
+  `Compose + SingleShortestPath` 在 DAG 上的先到先得。若乘积图有环则退化为 Dijkstra
+  （保证最短路；tie-break 可能与 OpenFST 不同，当前 MeloTTS 语料未触发）。
+- 规则 FST 全量：1,314 状态 / 13,638 弧 / 234KB；`number.fst` 含非零权重（10–50）。
+- 对照（全部纯 Go、无 cgo）：
+
+| 测试 | 覆盖 | 结果 |
+|---|---|---|
+| `TestFSTNormalizationMatchesKaldifst` | 14 文本 × 默认 app 链 | 14/14 字节一致 |
+| `TestFSTNormalizationRuleMatrix` | 14 文本 × 7 规则组合（none/date/number/phone/heteronym/all_app/phone_first） | **98/98 字节一致**（含 `13800138000`、`+8613800138000` 等并列路径） |
+| `TestFrontendTokenizationMatchesSherpa` | 20 条单句真实 sherpa 向量 | 20/20 x/tones 精确一致 |
+| `TestFrontendTokenizationMultiSentence` | 8 条多句（标点/英文逗号/冒号/引号/70 字长文） | 8/8 句数、L、x、tones 精确一致 |
+
+参考数据位于 `testdata/`（`fst_ref.json`、`fst_rules_ref.json`、`frontend_ref.json`、
+`frontend_multi_ref.json`），来自 kaldifst 1.9.2 与 sherpa-onnx 2.0.4 的真实运行；
+生成与来源见 `/root/n150/work/tts-analysis.md` 与 `/root/n150/work/tts-model/vectors/`。
+
+> 注：默认测试只覆盖文本前端（不加载 ONNX 模型），以避免 CI/低内存机器被 170MB
+> 模型与 0.9GB 级运行时内存拖垮。模型端到端验证由 lead 在本机串行完成：
+>
+> - v00 `你好世界。`（L=19，45056 样本）：纯 Go 47.3s；zero-noise 与 ORT 参考
+>   `maxAbs=5.65e-6`、`meanAbs=9.22e-8`。
+> - 极短文本 `。`（L=3，11264 样本）：11.7s，`maxAbs=7.11e-8`；`a。`（L=5，
+>   13312 样本）：13.8s，`maxAbs=1.47e-7`。极短文本会触发 MeloTTS 图中的 **Pad
+>   负 padding（裁剪）**；`internal/ops` 已修复并补 `TestPadNegativePads` 回归。
+> - 包内提供门控 smoke：`MELOTTS_E2E=1` 时 `TestSynthesizeShortTextSmoke` 会合成
+>   `。` 并校验 11264 样本（约 12s/0.9GB，默认 Skip）。
+
+## 性能现状与风险（重要）
+
+本包使用纯 Go `onnx` 解释器（无 SIMD/汇编）。本机 4 核实测（`model_fixed.onnx` 固定
+噪声，Go 1.26.8；与 ORT 1.32 同机对比）：
+
+| 用例 | 音频时长 | Go 推理 | ORT 1.32 | 说明 |
+|---|---:|---:|---:|---|
+| v00（`你好世界。`，L=19，T=88） | 1.02s | **47.4s** | 0.106s | RTF≈46；Go/ORT≈447× |
+| v14（`嗯呣。`，L=11，T=58） | 0.67s | **31.0s** | 0.070s | 连续两次 31.02/31.04s，无预热收益 |
+
+- 内存峰值约 **857MB**（v14，单实例）；加载 0.15s；原始 `model.onnx` 随机版 v00 约
+  48.1s（随机运行两次时长均为 T=88，RMS 0.0235/0.0191）。
+- N150 上 ORT 的 70 字基线（4 线程）为 RTF **0.759**（9.05s / 11.91s）；N150 上 Go 未测，
+  按本机差距与 N150 更慢的 CPU 推断，**当前实现远不能实时**。
+- 近期可做的优化（不在本包范围，需评估）：裁剪 `sdp` 分支（×0，约 2.4k/10.7k 节点）、
+  合并/特化小算子、SIMD/汇编 kernel、减少临时分配、按句流式并发（需多 Session/内存）；
+  不要删除 prior 的 `RandomNormalLike`（生产需要随机性）。
+- 在性能达标前，本包适合**离线/句级流式、非实时**合成与正确性验证；请勿对
+  Web/Wyoming 承诺实时 RTF。
+
+## 测试
+
+包内测试在缺少模型目录时自动 `t.Skip`；仅前端测试时可指向任意含
+`lexicon.txt`/`tokens.txt`/4 个 FST 的目录：
+
+```bash
+cd /root/n150/onnx-purego-interpreter
+MELOTTS_MODEL_DIR=/root/n150/work/tts-model \
+  go test ./tts/melotts -run 'TestFSTNormalization|TestFrontendTokenization' -v
+```
+
+预期：4 个测试全部 PASS（约 0.4s，前端内存很小）。
+
+全量 `go test ./...` 会运行仓库其它包（当前工作树含并发 WIP）；`tts/melotts` 的测试
+可直接用上面的命令单独跑。模型端到端（纯 Go 推理）耗时长、内存大，默认只跳过；需要时
+在内存充足时**串行**运行短文本 smoke：
+
+```bash
+MELOTTS_MODEL_DIR=/root/n150/work/tts-model MELOTTS_E2E=1 \
+  go test ./tts/melotts -run TestSynthesizeShortTextSmoke -v
+```
+
+更长的 v00 对照可使用 `/root/n150/work/tts-model/vectors/` 的固定噪声向量与
+`gotest/` 参考实现；不要在 N150 或 8GB 内存机器上并发运行多个模型实例。
+
+## 文件
+
+- `frontend.go`：`Frontend`、NFC、规则 FST 链、标点/切词/PhraseMatcher、lexicon、切句、AddBlank。
+- `fst.go`：OpenFST binary 读取、乘积图最短路、tie-break。
+- `audio.go`：`scaleSilence`（C++ `ScaleSilence` 的 Go 实现）。
+- `synth.go`：`New`、`Synthesize`、`SynthesizeStream`、模型输入构造与输出校验。
+- `options.go`：构造/单次合成选项与 N150 默认参数。
+- `frontend_test.go`、`frontend_extra_test.go`：前端与 FST 回归（见上）。
+- `testdata/`：kaldifst/sherpa 参考向量（不依赖 Python 运行）。

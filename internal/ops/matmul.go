@@ -28,7 +28,7 @@ func gemmF32Attention(A, B, C []float32, M, N, K int) {
 		gemmF32Simple(A, B, C, M, N, K)
 		return
 	}
-	gemmF32(A, B, C, M, N, K)
+	gemmF32Auto(A, B, C, M, N, K, activeMatMulConfig)
 }
 
 func gemmF32PreciseSmall(A, B, C []float32, M, N, K int) {
@@ -120,8 +120,8 @@ func opMatMulWithConfig(node *ir.Node, inputs []tensor.Tensor, kc *KernelConfig)
 			M := at.Len() / pb.K
 			N := pb.N
 			outData := make([]float32, M*N)
-			gemmF32PackedParallel(at.Data(), &PackedB{Data: pb.Packed, K: pb.K, N: pb.N},
-				outData, M, activeMatMulConfig.ParallelOpsWorkers())
+			gemmF32PackedParallelAuto(at.Data(), &PackedB{Data: pb.Packed, K: pb.K, N: pb.N},
+				outData, M, activeMatMulConfig.ParallelOpsWorkers(), kc)
 			outShape := make(tensor.Shape, as.NDim())
 			copy(outShape, as[:as.NDim()-1])
 			outShape[as.NDim()-1] = N

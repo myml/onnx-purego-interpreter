@@ -1,41 +1,88 @@
-[English](README_EN.md) | **日本語**
+[English](README_EN.md) | [日本語](README_JA.md) | **中文**
 
 # ONNX Pure Go Interpreter
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)<br>
-cgo なし・アセンブリなし・ネイティブ依存なしの ピュアGo ONNX 推論パッケージです。
+一个无 cgo、无汇编、无原生依赖的纯 Go ONNX 推理包。
 
 > [!IMPORTANT]
-> 本ライブラリはピュアGo実装であり、SIMD やネイティブライブラリによる最適化は行っていません。<br>
-> そのため、推論性能は ONNX Runtime と比較して、5〜30 倍程度遅くなる傾向があります（モデル・ハードウェア依存）<br>
-> また、検証できているモデルも限られるため、動作しないモデルも多く存在します。
+> 本库为纯 Go 实现：默认构建为纯 Go 标量实现；SIMD P0 已落地，但仅 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA 时启用（P1/完整接线待做，见“当前进展”）。<br>
+> 因此，与 ONNX Runtime 相比，推理性能通常慢 5～30 倍（具体取决于模型与硬件）。<br>
+> 此外，已验证的模型数量有限，不少模型可能无法运行。TTS/STT 运行时目前尚未达到实时或线上替代水平，详见“纯 Go TTS / STT 包”。
 >
-> 主な想定用途:
-> - 小規模モデルの推論
-> - クロスコンパイル前提の環境（cgo 非対応環境、WASM など）
-> - ONNX グラフの解析・可視化・最適化検証
-> - 教育・検証用途（ONNX の動作理解やデバッグ）
+> 主要适用场景：
+> - 小规模模型的推理
+> - 需要交叉编译的环境（不支持 cgo 的环境、WASM 等）
+> - ONNX 图的分析、可视化与优化验证
+> - 教学与验证用途（理解 ONNX 的运行机制、调试等）
 >
-> 中〜大規模モデルの推論や、高スループット・低レイテンシが求められる実運用用途には適しておらず、<br>
-> ONNX Runtime の代替用途は対象外です。
+> 不适合中大规模模型推理，也不适合对高吞吐、低延迟有要求的实际生产场景；<br>
+> 本库不以替代 ONNX Runtime 为目标。
 
-## Features
+## 本 fork 说明
 
-- **Pure Go** — `GOOS`/`GOARCH` を問わずクロスコンパイル可能
-- **最小依存** — 外部依存は `google.golang.org/protobuf` のみ
-- **主要オペレーター対応** — ONNX 標準約 200 個中、約 80% を実装（2026/03/25時点）
-- **グラフ最適化** — Conv+BN 融合、LayerNorm/RMSNorm 融合、定数畳み込み、不要ノード除去など 18 パスを自動適用
+- **上游项目：** [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter)
+- **本 fork：** [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)
+- **当前分支：** `feat/opset18`
+- **路线图与当前状态：**
+  1. **核心运行时、opset 18 目标模型与严格 opset/domain 校验（已落地）**：MeloTTS ONNX 图与 SenseVoice（fp32 / int8）模型已可在纯 Go 运行时跑通；Session 加载期已接入严格 opset/domain 校验（`analysis.ValidateModelOpsets` + `DefaultOpsetPolicy`，加载期报错）。子图 opset 继承、`ai.onnx` 域归一、`com.microsoft` 域的 `Attention` / `RotaryEmbedding` 已支持；默认不限制最大 opset（不拒绝 >18）；MeloTTS 加载 warnings=0。
+  2. **SIMD（P0 已落地，P1 / 完整接线待做）**：`internal/ops/gemm_f32_simd_amd64.go`、`gemm_packed_simd_amd64.go` 等已落地。默认构建仍为纯 Go 标量；只有 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA（受 `UseSIMD` 开关控制）才启用。本机 GEMM 微内核约 10x，但仍只覆盖 P0 GEMM 路径，通用 tiled / `FusedMatMul` 等未完全接线，**N150 未实测**。
+  3. **纯 Go TTS / STT 运行时包（已落地）**：`tts/melotts`（MeloTTS 前端 + 推理）与 `stt/sensevoice`（SenseVoice fbank/LFR/CMVN/CTC + 推理，fp32/int8）已实现并验证；详见下文“纯 Go TTS / STT 包”。
+  4. **尚未完成（开发中 / 计划中）**：接入现有 Web / Wyoming 单二进制与生产部署、TTS/STT 性能优化、N150 实测与 VAD/分段服务化；SIMD P1 与完整接线、N150 性能验证也待完成。**当前尚未替代线上 TTS/STT 服务。**
 
-## Installation
+> [!NOTE]
+> 核心运行时、严格 opset/domain 校验、SIMD P0、`tts/melotts` 与 `stt/sensevoice` 包已落地；但 **Web/Wyoming 单二进制接入与生产部署、TTS/STT 性能优化、N150 实测与 VAD/分段服务化、SIMD P1/完整接线尚未完成**。当前版本不能直接替代线上 TTS/STT 服务；已知性能风险见下文“纯 Go TTS / STT 包”。
+>
+> **中文文档约定：** 函数名与 API 标识符保持英文；新增的函数注释与文档使用中文。本仓库以 `README.md` 为中文主文档，`README_EN.md`、`README_JA.md` 分别保留英文与日文版本（用于对照上游内容；本 fork 的最新进展以本中文 README 为准），`Operators.md` 为中文版算子覆盖文档；本 fork 的变更记录见 [docs/CHANGELOG.zh-CN.md](docs/CHANGELOG.zh-CN.md)。
+
+## 当前进展
+
+> 说明：以下“已实现并验证”为本次文档更新时已完成并经验证的能力。**当前尚未替代线上 TTS/STT 服务**；未完成项见“开发中 / 计划中（尚未完成）”。更细的验证数据与性能记录见各包内 README / PERF。
+
+### 已实现并验证
+
+- **严格 opset / domain 校验（Session 加载期）**：`onnx.NewSession` / `NewSessionWithOptions` 加载时调用 `analysis.ValidateModelOpsets` + `analysis.DefaultOpsetPolicy`（实现见 `internal/analysis/opset.go` 及测试）。不支持的算子/域、缺失或冲突的 opset、明显的版本语义矛盾会在加载期报错；未覆盖的 opset 18 语义保留为 `Warnings()` 警告。子图 opset 继承、`ai.onnx` 域归一、`com.microsoft` 域的 `Attention` / `RotaryEmbedding` 已支持；默认不限制最大 opset（**不会拒绝 >18 的模型**）；MeloTTS 加载 warnings=0。
+- **MeloTTS ONNX 图（opset 18）**：已可在本仓库以纯 Go 跑通。为支持该模型新增了 6 个随机算子（`RandomNormal`、`RandomNormalLike`、`RandomUniform`、`RandomUniformLike`、`Bernoulli`、`Multinomial`），补齐了 `Cast` 的 bool/uint8 到 int32/int64/float64 等转换，并为 `ConvTranspose` 增加了 1-D 支持（用于 VITS 波形上采样）。此前对图输出的零噪声对照为外部验证（最大误差约 1e-9 量级），不是仓库内的自动化测试；端到端 TTS 验证见下文。
+- **SenseVoice（STT 目标）模型**：fp32 与 int8 模型均可在纯 Go 运行时跑通。为此新增了 `MatMulInteger`（当前为**部分支持**，限制见“新增算子与行为变更”）以及 `internal/materialize` 对 `uint8` / `int8` 标量 `int32_data` 初始化数据的支持；运行时包见下文。
+- **纯 Go TTS 运行时（`tts/melotts`）**：MeloTTS 文本前端 + ONNX 推理 + 后处理已落地。默认规则顺序 `date, number, phone, new_heteronym`，`noise_scale=0.667` / `noise_scale_w=0.8`，`length_scale=1.0`，`silence_scale=0.2`，`sid=1`。已验证：20 条单句 x/tones 与 sherpa 逐元素一致；8 条多句前端一致；14 条文本 × 7 规则组合 FST 与 kaldifst 逐字节一致；300 条随机 FST 语料 300/300；端到端零噪声（本机 4 vCPU）：`。` 11264 样本 / 11.7s / maxAbs=7.11e-8，`a。` 13312 样本 / 13.8s / maxAbs=1.47e-7，`你好世界。` 45056 样本 / 47.3s / maxAbs=5.65e-6、meanAbs=9.2e-8。**最长用例约 47s（RTF 很高），不能宣称实时代替现网。**
+- **纯 Go STT 运行时（`stt/sensevoice`）**：fbank/LFR/CMVN/CTC 纯 Go 实现，支持 fp32 / int8；默认 `Language=auto`、`ITN=false`（与现网 FunASR 默认对齐）。已用 2 s / 5.6 s 等向量与 ORT 对照。**长音频 42 s 约 9.7 GB（int8 约 9.8 GB）；N150（8 GB）必须先用 VAD 切段到 ≤10–15 s。**
+- **会话级随机可复现**：新增 `onnx.WithRandomSeed(seed)`，同一 `Session` 的多次 `Run` 可复现；默认（未设置 seed）每次 `Run` 变化；节点自带的 `seed` 属性优先。实现位于 `onnx/random_seed.go` 等，详见“新增 API：WithRandomSeed”。
+- **测试与数据生成**：新增 `onnx/random_seed_test.go`、`onnx/random_session_test.go`，`testdata/generate_test_models.py` 新增 `random_session` 用例（生成目录已 gitignore），以及随机算子、`MatMulInteger`、`ConvTranspose` 1-D、`Cast`、`uint8`/`int8` 初始化、Pad 负 padding（`internal/ops/pad_negative_test.go`）等单测；`tts/melotts` 前端测试与 `stt/sensevoice` 测试已加入。**本次更新时验证：`MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 全绿（含 `stt/sensevoice` 约 38s；`tts/melotts` 前端测试需设置 `MELOTTS_MODEL_DIR`，未设置则 Skip；TTS 模型 smoke test 默认 Skip，需 `MELOTTS_E2E=1`），`go vet ./...` 通过，`GOEXPERIMENT=simd go test ./internal/ops ./onnx ./tts/melotts` 通过，`git diff --check` 干净。**
+
+### 开发中 / 计划中（尚未完成）
+
+- **Web / Wyoming 接入与生产部署**：尚未接入现有 Web / Wyoming 单二进制，尚未做生产部署；当前不能替代线上 TTS/STT 服务。
+- **TTS / STT 性能优化**：TTS 本机 4 vCPU 单句合成约 47s（RTF 很高）；STT 长音频内存高；性能优化尚未完成。
+- **N150 实测与 VAD / 分段服务化**：TTS/STT 均未在 N150 上实测；STT 在 N150（8 GB）必须 VAD 切段到 ≤10–15 s（建议 ≤10 s）并串行处理；分段/VAD 服务化尚未实现（包内不含 VAD、重采样与 HTTP 服务）。
+- **SIMD P1 / 完整接线**：SIMD P0 GEMM 已落地；P1 与完整接线（通用 tiled / `FusedMatMul` 等）待做，N150 未实测。
+- **最终目标（计划中）**：以纯 Go 运行 MeloTTS TTS 与 SenseVoice STT，并接入 Web / Wyoming；目前仍在推进中，尚未达到可直接替代线上服务的程度。
+
+## 功能特性
+
+- **纯 Go** — 可跨任意 `GOOS`/`GOARCH` 交叉编译；默认构建为纯 Go 标量实现
+- **最小依赖** — 外部依赖仅 `google.golang.org/protobuf` 与 `golang.org/x/text`（后者仅用于 `tts/melotts` 的 NFC 文本规范化）
+- **广泛的算子支持** — 已支持 165 / 198 个（约 83.3%，其中 `MatMulInteger` 为部分支持；按 [Operators.md](Operators.md) 表格统计，截至 2026/12/24）；本 fork 新增 6 个随机算子与 `MatMulInteger` 等
+- **可复现随机数** — 新增 `onnx.WithRandomSeed`，同一会话多次运行可复现随机算子结果（默认每次运行变化），详见下文
+- **严格 opset / domain 校验** — Session 加载期校验算子/域与 opset 一致性；默认不限制最大 opset（不拒绝 >18 的模型）
+- **纯 Go TTS / STT 运行时** — `tts/melotts`（MeloTTS 前端 + 推理）与 `stt/sensevoice`（SenseVoice fbank/LFR/CMVN/CTC + 推理，fp32/int8）；模型资产不随仓库分发
+- **SIMD P0（可选，实验性）** — float32 GEMM 的 AVX2+FMA 微内核（仅 `GOEXPERIMENT=simd` + amd64 + AVX2/FMA 时启用；P1/完整接线待做）
+- **图优化** — 自动应用 18 个 pass，包括 Conv+BN 融合、LayerNorm/RMSNorm 融合、常量折叠、死节点消除等
+
+## 安装
 
 ```bash
 go get github.com/Kazuhito00/onnx-purego-interpreter
 ```
 
-**動作要件:** Go 1.26+
+**运行要求：** Go 1.26+（`go.mod` 声明 `go 1.26.1`；**在 N150 上构建/部署 TTS/STT 同样需要 Go 1.26+**）
 
-## Quick Start
+> [!NOTE]
+> 当前 `go.mod` 中的模块路径仍为上游的 `github.com/Kazuhito00/onnx-purego-interpreter`，因此上述安装命令与下方快速开始示例中的 import 路径暂与上游一致。本 fork 的仓库地址为 `github.com/myml/onnx-purego-interpreter`；如果后续切换模块路径，将同步更新安装命令与示例。
+>
+> `tts/melotts` 与 `stt/sensevoice` 需要额外的模型/词典/音频资产（不随仓库分发），目录结构、许可证与参数见 [tts/melotts/README.md](tts/melotts/README.md) 与 [stt/sensevoice/README.md](stt/sensevoice/README.md)。
+
+## 快速开始
 
 ```go
 package main
@@ -53,7 +100,7 @@ func main() {
 	if err != nil {
 	    panic(err)
 	}
-	
+
 	sess, err := onnx.NewSession(modelBytes)
 	if err != nil {
 	    panic(err)
@@ -72,154 +119,334 @@ func main() {
 }
 ```
 
-## Usage
+## 使用方式
 
-### 入力の渡し方
+### 传入输入
 
 ```go
-// 位置指定: グラフ定義順に入力名を自動解決
+// 按位置指定：按图定义顺序自动解析输入名
 outputs, err := sess.Run(inputTensor)
 outputs, err := sess.Run(images, sizes)
 
-// 名前指定: ヘルパー関数で簡潔に
+// 按名称指定：使用辅助函数简化写法
 outputs, err := sess.RunWithNames(onnx.Input("input_bgr", inputTensor))
 outputs, err := sess.RunWithNames(onnx.Inputs("images", images, "sizes", sizes))
 outputs, err := sess.RunWithNames(map[string]tensor.Tensor{"input": inputTensor})
 ```
 
-### セッションオプション
+### 会话选项
 
 ```go
 sess, err := onnx.NewSessionWithOptions(modelBytes,
-	onnx.WithProgressLogger(os.Stdout),                    // ビルド/推論の進捗ログ
-	onnx.WithDisabledOptimizationPasses("fuse_conv_silu"), // 特定パスを無効化
-	onnx.WithKernelConfig(kc),                             // カーネル設定
+	onnx.WithProgressLogger(os.Stdout),                    // 构建/推理进度日志
+	onnx.WithDisabledOptimizationPasses("fuse_conv_silu"), // 禁用指定 pass
+	onnx.WithKernelConfig(kc),                             // 内核配置
 )
 ```
 
 ## API
 
-| 関数 / メソッド | 説明 |
+| 函数 / 方法 | 说明 |
 |---|---|
-| `onnx.NewSession(onnxBytes)` | デフォルト設定でセッション作成 |
-| `onnx.NewSessionWithOptions(onnxBytes, opts...)` | オプション付きセッション作成 |
-| `Session.Run(tensors...)` | 推論実行（位置指定入力） |
-| `Session.RunWithNames(inputs)` | 推論実行（名前指定入力） |
-| `Session.RunDebug(inputs)` | デバッグ推論（verbose 出力） |
-| `Session.InputNames()` | グラフ入力名の一覧を取得 |
-| `Session.Warnings()` | opset 互換性の警告を取得 |
-| `onnx.Input(name, tensor)` | 単一入力の map を作成 |
-| `onnx.Inputs(name1, t1, ...)` | 複数入力の map を作成 |
-| `onnx.DefaultKernelConfig()` | デフォルトのカーネル設定を作成 |
-| `onnx.OptimizationPassNames()` | 利用可能な最適化パス名の一覧を取得 |
-| `tensor.NewDense[T](shape, data)` | 型付きテンソルを作成 |
+| `onnx.NewSession(onnxBytes)` | 使用默认设置创建会话 |
+| `onnx.NewSessionWithOptions(onnxBytes, opts...)` | 带选项创建会话 |
+| `onnx.WithRandomSeed(seed)` | 设置会话级随机种子，使同一 `Session` 的多次 `Run` 可复现（本 fork 新增，详见下文） |
+| `Session.Run(tensors...)` | 执行推理（按位置传入输入） |
+| `Session.RunWithNames(inputs)` | 执行推理（按名称传入输入） |
+| `Session.RunDebug(inputs)` | 调试推理（verbose 输出） |
+| `Session.InputNames()` | 获取图输入名列表 |
+| `Session.Warnings()` | 获取 opset 兼容性警告 |
+| `onnx.Input(name, tensor)` | 创建单输入 map |
+| `onnx.Inputs(name1, t1, ...)` | 创建多输入 map |
+| `onnx.DefaultKernelConfig()` | 创建默认内核配置 |
+| `onnx.OptimizationPassNames()` | 获取可用优化 pass 名称列表 |
+| `tensor.NewDense[T](shape, data)` | 创建带类型的张量 |
 
 > [!CAUTION]
-> `Session.Run` / `RunWithNames` は goroutine 安全ではない。<br>
-> セッションは内部 arena を実行間で使い回す。並列推論が必要な場合はセッションを別々に作成すること。
+> `Session.Run` / `RunWithNames` **不是 goroutine 安全的**。<br>
+> 会话会在多次运行之间复用内部 arena。如需并发推理，请为每个并发推理分别创建会话。
 
-### セッションオプション一覧
+### 会话选项列表
 
-| オプション | 説明 |
+| 选项 | 说明 |
 |---|---|
-| `WithProgressLogger(w)` | ビルド/推論の進捗ログを有効化 |
-| `WithObserver(obs)` | ビルド/推論イベントの Observer を接続 |
-| `WithNoOptimization()` | 全グラフ最適化を無効化 |
-| `WithDisabledOptimizationPasses(names...)` | 指定パスのみ無効化 |
-| `WithOnlyOptimizationPasses(names...)` | 指定パスのみ有効化（他は全無効） |
-| `WithKernelConfig(kc)` | カーネルレベルの最適化を設定 |
+| `WithProgressLogger(w)` | 启用构建/推理进度日志 |
+| `WithObserver(obs)` | 接入构建/推理事件的 Observer |
+| `WithNoOptimization()` | 禁用全部图优化 |
+| `WithDisabledOptimizationPasses(names...)` | 仅禁用指定的 pass |
+| `WithOnlyOptimizationPasses(names...)` | 仅启用指定的 pass（其余全部禁用） |
+| `WithKernelConfig(kc)` | 设置内核级优化 |
+| `WithRandomSeed(seed)` | 设置会话级随机种子（本 fork 新增，详见“新增 API：WithRandomSeed”） |
 
-## Architecture
+## 新增 API：WithRandomSeed
 
-`.onnx` バイト列から推論結果までの 7 段パイプライン:
+本 fork 新增会话级随机种子选项，用于让随机算子（`RandomNormal` / `RandomNormalLike` / `RandomUniform` / `RandomUniformLike` / `Bernoulli` / `Multinomial`）的结果可复现。
+
+```go
+sess, err := onnx.NewSessionWithOptions(modelBytes,
+    onnx.WithRandomSeed(42),
+)
+```
+
+行为说明（均有对应测试覆盖，见“测试与数据生成（含 random 模型）”）：
+
+| 场景 | 行为 |
+|---|---|
+| 设置 `WithRandomSeed(seed)` | 同一 `Session` 的多次 `Run` 结果逐位可复现；`RunDebug` 路径同样遵守固定种子 |
+| 未设置 `WithRandomSeed` | 每个 `Session` 使用独立的随机基种子；每次 `Run` 会推进派生种子，因此无节点 `seed` 的随机节点每次 `Run` 结果都会变化 |
+| 节点自带 `seed` 属性 | 优先于会话级派生种子；其输出不随会话 seed 或 `Run` 变化 |
+| 同一次运行中的多个无 `seed` 节点 | 按节点序号派生不同种子，不共用同一条随机流（同一 `Run` 中输出互不相同） |
+| 不同会话 seed | 会改变无 `seed` 节点的结果，但不影响模型自带 `seed` 的节点 |
+
+实现位置：`onnx/random_seed.go`（会话随机上下文与种子派生）、`onnx/options.go`（`WithRandomSeed` 选项）、`onnx/engine.go`（会话构造与运行接入）。会话随机数不依赖进程级全局 RNG；默认基种子来自 `crypto/rand`。引擎在每次执行前只为无 `seed` 的随机节点生成带内部种子属性的节点副本，不会写回原始模型 IR。
+
+> [!NOTE]
+> 随机数序列由本仓库的 Go 实现生成，**不要求与 ONNX Runtime 逐位一致**；`WithRandomSeed` 只保证本实现内部的可复现性。
+
+## 新增算子与行为变更
+
+本 fork 为支持 opset 18 目标模型（MeloTTS / SenseVoice）新增或扩展了以下能力；完整算子状态见 [Operators.md](Operators.md)。
+
+### 新增随机算子（6 个）
+
+| 算子 | 支持类型（当前实现） | 说明 |
+|---|---|---|
+| `RandomNormal` | 输出 f32 / f64 | `shape`、`mean`、`scale`、`dtype`、`seed` |
+| `RandomNormalLike` | 输出 f32 / f64 | 输出形状跟随输入；`mean`、`scale`、`dtype`、`seed`；MeloTTS VITS 所需 |
+| `RandomUniform` | 输出 f32 / f64 | `shape`、`low`、`high`、`dtype`、`seed` |
+| `RandomUniformLike` | 输出 f32 / f64 | 输出形状跟随输入；`low`、`high`、`dtype`、`seed` |
+| `Bernoulli` | 概率输入 f32 / f64；输出 f32 / f64 / i32 / i64 / u8 / bool | 输出 0/1；`dtype` 未指定时跟随输入类型；`seed` |
+| `Multinomial` | 概率输入 f32 / f64（2-D）；输出 i32 / i64 | `sample_size`、`dtype`、`seed`；输出形状 `[batch, sample_size]` |
+
+- 实现文件：`internal/ops/random.go`，注册于 `internal/ops/opset.go` 的 `RegisterAll`。
+- 单元测试：`internal/ops/random_test.go`；会话级随机种子行为由 `onnx/random_seed_test.go`、`onnx/random_session_test.go` 覆盖。
+- 随机算子不与 ONNX Runtime 做逐元素数值对比，因此 `Operators.md` 中其 `Test` 列留空；`testdata/generate_test_models.py` 的 `random_session` 用例只生成模型，用于 Go 测试的会话随机性验证。
+
+### `MatMulInteger`（部分支持）
+
+- 用途：SenseVoice INT8 模型中的整数矩阵乘。已注册于 `internal/ops/opset.go`，实现位于 `internal/ops/matmul_integer.go`。
+- 当前支持：`A` 为 rank ≥ 2 的 N-D、`B` 为 2-D，`A`/`B` 同为 `uint8` 或同为 `int8`；可选输入 `a_zero_point` / `b_zero_point` 为标量（`uint8` / `int8`）；输出为 `int32`。
+- 当前限制：**N-D `B` 广播与逐通道（非标量）零点尚未完整支持**；传入非标量零点会返回明确错误。这些属于后续 opset 完整性工作的补充范围。
+- 单元测试：`internal/ops/matmul_integer_test.go`（含形状、类型与错误路径）；暂无 Python ORT 对比用例，`Operators.md` 中 `Test` 列留空。
+
+### `ConvTranspose` 支持 1-D
+
+- 在既有 2-D 转置卷积基础上，新增 1-D 转置卷积（3-D 输入与权重），支持 `strides`、`pads`、`dilations`、`group`、`output_padding`、`bias` 及可选 `output_shape`，用于 MeloTTS / VITS 的波形上采样。
+- 实现位于 `internal/ops/conv.go`（`convTranspose1d` 及按输入维度分派）；单元测试 `internal/ops/conv_transpose_1d_test.go`。
+- 说明：现有 Python ORT 对比用例覆盖 2-D；1-D 路径目前由 Go 单元测试覆盖。
+
+### `Cast` 类型补齐
+
+- 支持目标类型：`FLOAT`、`DOUBLE`、`INT8`、`INT32`、`INT64`、`BOOL`；运行时 bool 以 `uint8` 表示。
+- 本次补齐：`bool`（u8）与 `uint8` 源到 `INT32`、`INT64`、`DOUBLE` 的转换，以及 `INT32`、`DOUBLE` 源到 `BOOL` 的转换；用于 MeloTTS flow 子图中掩码转索引等路径。
+- 已知缺口：目标 `INT8` 目前不支持 `float64` 源；目标 `UINT8` 等类型尚未支持。其余目标类型均覆盖 `f32` / `f64` / `i32` / `i64` / `i8` / `u8` 六种源类型。
+- 实现位于 `internal/ops/unary.go`；单元测试 `internal/ops/cast_bool_test.go`，既有 `Cast` 对比用例仍保留。
+
+### 初始化（materialize）对 `uint8` / `int8` 标量的支持
+
+- ONNX 允许把 `uint8` / `int8` 标量（如量化模型的 `zero_point`）存放在 `int32_data` 中；`internal/materialize/materialize.go` 现已显式转换这类初始化器（此前不会读取 `int32_data`，导致这类标量初始化器无法被正确还原）。
+- 单元测试：`internal/materialize/uint8_scalar_test.go`。
+
+### 修复：Pad 负 padding（裁剪）
+
+- 问题：`internal/ops/slice_pad_tile.go` 的 `padDenseWithMode` 之前会把负 pads 直接用于输出索引计算，导致切片下溢 panic；MeloTTS 极短文本 `。`（L=3）与 `a。`（L=5）会触发。
+- 修复：逐维拆分正 padding 与负裁剪（裁剪起点 / 有效长度 / 裁剪后起点），通过坐标映射从裁剪后的源坐标取值，并支持裁剪 + 正 padding 的组合；实现位于 `internal/ops/slice_pad_tile.go`。
+- 回归测试：新增 `internal/ops/pad_negative_test.go`（1-D / 2-D 裁剪、裁剪 + padding）。
+- 该修复也是 TTS 极短文本端到端验证（`。`、`a。`）的前置条件，见“纯 Go TTS / STT 包”。
+
+## 纯 Go TTS / STT 包
+
+本 fork 新增两个纯 Go 运行时包，不依赖 cgo、Python、OpenFST C++、jieba / BERT 或 SentencePiece；模型权重与词典等资产不随仓库分发，需要从外部模型目录加载。
+
+### `tts/melotts`：MeloTTS 文本前端 + 推理
+
+完整说明、选项与性能数据见 [tts/melotts/README.md](tts/melotts/README.md)。
+
+- 内容：MeloTTS 文本前端（NFC、规则 FST、lexicon、切句、AddBlank）+ ONNX 推理 + 后处理（`ScaleSilence`）+ 句级流式。
+- 默认参数（与 N150 当前 MeloTTS / sherpa-onnx 配置对齐）：规则 FST 顺序 `date` → `number` → `phone` → `new_heteronym`；`noise_scale=0.667`、`noise_scale_w=0.8`；`length_scale=1.0`；`silence_scale=0.2`；`sid=1`。
+- 公开 API：`melotts.New`、`melotts.NewFrontend`、`(*Frontend).Tokenize`、`(*Synthesizer).Tokenize`、`(*Synthesizer).Synthesize`、`(*Synthesizer).SynthesizeStream`。
+
+最小示例：
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/Kazuhito00/onnx-purego-interpreter/tts/melotts"
+)
+
+func main() {
+	synth, err := melotts.New("/path/to/vits-melo-tts-zh_en")
+	if err != nil {
+		panic(err)
+	}
+
+	res, err := synth.Synthesize("你好，世界。")
+	if err != nil {
+		panic(err)
+	}
+	// res.Samples 为 44100Hz 单声道 float32（约 [-1,1]），默认已做 silence_scale=0.2。
+	fmt.Println(res.SampleRate, len(res.Samples))
+}
+```
+
+- 固定随机性：`melotts.New(modelDir, melotts.WithSessionOptions(onnx.WithRandomSeed(42)))`；零噪声对比：`synth.Synthesize(text, melotts.WithSynthNoise(0, 0), melotts.WithSynthSilenceScale(1.0))`。句级流式见 `SynthesizeStream` 与包内 README。
+- 前端验证：20 条单句的 x/tones 与 sherpa-onnx 逐元素一致；8 条多句前端一致；14 条文本 × 7 种规则组合 FST 与 kaldifst 逐字节一致（98/98）；300 条随机 FST 语料 300/300。包内前端测试需设置 `MELOTTS_MODEL_DIR`（未设置时 Skip）；模型 smoke test 需额外设置 `MELOTTS_E2E=1`（默认 Skip）。
+
+端到端验证（零噪声，本机 4 vCPU；外部验证，不是仓库自动测试）：
+
+| 文本 | 样本数 | 纯 Go 耗时 | 与 ORT 参考对比 |
+|---|---:|---:|---|
+| `。` | 11264 | 11.7s | maxAbs=7.11e-8 |
+| `a。` | 13312 | 13.8s | maxAbs=1.47e-7 |
+| `你好世界。`（v00） | 45056 | 47.3s | maxAbs=5.65e-6、meanAbs=9.2e-8 |
+
+> 说明：极短文本 `。` / `a。` 会触发 MeloTTS 图中的 **Pad 负 padding（裁剪）**，已修复（见“新增算子与行为变更”）。包内提供门控 smoke test：`MELOTTS_E2E=1` 时 `TestSynthesizeShortTextSmoke` 合成 `。` 并校验 11264 样本（约 12s，默认 Skip）。
+
+- **性能风险**：本机 4 vCPU 合成耗时最高约 47s（`你好世界。` 为 47.3s；RTF 很高）；N150 未实测。**当前不能作为实时 TTS 替代现网服务**，性能优化仍在后续工作中。
+
+### `stt/sensevoice`：SenseVoice 纯 Go STT
+
+完整说明见 [stt/sensevoice/README.md](stt/sensevoice/README.md)；性能、内存与 N150 约束见 [stt/sensevoice/PERF.md](stt/sensevoice/PERF.md)。
+
+- 内容：16 kHz 单声道 PCM → 纯 Go fbank（Kaldi 风格 80 维）→ LFR(7,6) + CMVN（560 维）→ ONNX 推理（fp32 / int8）→ CTC 贪心解码 → 文本 + 语言/情绪/事件。
+- 默认：`Model="auto"`（优先 fp32，其次 int8）、`Language="auto"`、`ITN=false`（无标点，与现网 FunASR 默认对齐）；`ITN=true` 可按次开启标点/数字规范化。int8 体积更小但可能存在精度差异（如英文 `gold` → `code`），需按场景回归。
+- 公开 API：`sensevoice.New`、`(*Recognizer).Transcribe`、`(*Recognizer).TranscribeInt16`（另有 `ModelPath`、`ModelFormat`、`Metadata`、`DefaultTranscribeOptions`）。
+
+最小示例：
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/Kazuhito00/onnx-purego-interpreter/stt/sensevoice"
+)
+
+func main() {
+	r, err := sensevoice.New("/path/to/sense-voice", sensevoice.Options{
+		Model:    "auto", // 默认：优先 fp32，其次 int8
+		Language: "auto", // 默认：自动语种
+		ITN:      false,  // 默认：无标点，与现网 FunASR 默认对齐
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	var pcm []float32 // 占位：16 kHz 单声道 float32 PCM（约 [-1,1]）；16-bit PCM 可用 TranscribeInt16
+	res, err := r.Transcribe(pcm)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(res.Text, res.Language)
+}
+```
+
+- 已验证：fbank/LFR/CMVN/CTC 全部为纯 Go，fp32 与 int8 均可推理；已用 2 s / 5.6 s 等向量与 ORT 对照。默认 `Language=auto`、`ITN=false` 与现网 FunASR 对齐（`ITN=true` 为按次覆盖）。
+- **性能/内存风险**：长音频 42 s 单段峰值内存约 9.7 GB（int8 约 9.8 GB）；**N150（8 GB）必须先用 VAD 切段到 ≤10–15 s（建议 ≤10 s）并串行处理**；13.6 s 等更长音频在 N150 上未实测。包内不含 VAD、重采样、流式/取消与 HTTP 服务。
+
+> [!WARNING]
+> **性能与部署风险：** 上述 TTS/STT 运行时目前适合离线、短句或异步验证，**尚不能替代线上 TTS/STT 服务**。MeloTTS 本机 4 vCPU 合成耗时最高约 47s（`你好世界。` 为 47.3s，RTF 很高）；SenseVoice 长音频（42 s）单段约 9.7 GB，N150（8 GB）必须 VAD 切段（≤10–15 s）；两者均**尚未在 N150 上实测**（N150 上构建/运行需要 Go 1.26+）。Web/Wyoming 单二进制接入、性能优化与 VAD/分段服务化是后续工作。
+
+## 架构
+
+从 `.onnx` 字节流到推理结果的 7 阶段流水线：
 
 ```
 .onnx bytes
-  → Reader / Decoder           protobuf デシリアライズ
-  → Frontend IR                protobuf から分離したモデル表現
-  → Canonical IR               正規化済み意味グラフ (Graph, Node, Initializer)
-  → Analysis / Validation      グラフ整合性 + opset 互換性チェック
-  → Optimization Passes        定数畳み込み, BN/Norm/GELU 融合, Conv 融合, 不要ノード除去
-  → Execution Plan / Lowering  slot-based compiled plan + Arena 事前確保
-  → Runtime / Kernels          Pure Go カーネルで推論実行
+  → Reader / Decoder           protobuf 反序列化
+  → Frontend IR               与 protobuf 解耦的模型表示
+  → Canonical IR               归一化后的语义图 (Graph, Node, Initializer)
+  → Analysis / Validation      图一致性 + opset 兼容性检查
+  → Optimization Passes        常量折叠、BN/Norm/GELU 融合、Conv 融合、死节点消除
+  → Execution Plan / Lowering  基于 slot 的编译计划 + Arena 预分配
+  → Runtime / Kernels          使用纯 Go 内核执行推理
 ```
 
-## Operator Coverage
+## 算子覆盖
 
-ONNX 標準約 200 個中、約 80% を実装:
+按 [Operators.md](Operators.md) 表格逐行统计：本表共收录 **198** 个算子，其中纯 Go 已支持 **165** 个（约 83.3%；含部分支持的 `MatMulInteger`），未支持 **13** 个，暂不计划支持 **20** 个（合计未支持 33 个）。统计截至 2026/12/24，包含本 fork 新增的 6 个随机算子与 `MatMulInteger`。
 
-- **算術 / 線形代数** — Add, Sub, Mul, Div, MatMul, Gemm, ...
-- **活性化** — Relu, Sigmoid, Softmax, GELU, ...
-- **畳み込み / プーリング** — Conv, ConvTranspose, MaxPool, AveragePool, ...
-- **正規化** — BatchNormalization, LayerNormalization, InstanceNormalization, ...
-- **形状 / インデクシング** — Reshape, Transpose, Gather, Scatter, Slice, ...
+- **算术 / 线性代数** — Add, Sub, Mul, Div, MatMul, Gemm, ...
+- **激活函数** — Relu, Sigmoid, Softmax, GELU, ...
+- **卷积 / 池化** — Conv, ConvTranspose（含本 fork 新增的 1-D）, MaxPool, AveragePool, ...
+- **归一化** — BatchNormalization, LayerNormalization, InstanceNormalization, ...
+- **形状 / 索引** — Reshape, Transpose, Gather, Scatter, Slice, ...
+- **随机数生成** — RandomNormal, RandomNormalLike, RandomUniform, RandomUniformLike, Bernoulli, Multinomial（本 fork 新增）
 - **RNN** — LSTM, GRU, RNN
-- **制御フロー** — If, Loop, Scan
-- **物体検出** — NonMaxSuppression, RoiAlign, DeformConv
+- **控制流** — If, Loop, Scan
+- **目标检测** — NonMaxSuppression, RoiAlign, DeformConv
 - **Transformer** — Attention, RotaryEmbedding
-- **量子化** — DequantizeLinear, QuantizeLinear, QLinearConv, ...
-- **信号処理** — DFT, STFT, MelWeightMatrix
+- **量化** — DequantizeLinear, QuantizeLinear, QLinearConv, ..., MatMulInteger（部分支持）
+- **信号处理** — DFT, STFT, MelWeightMatrix
 
-一覧: [Operators.md](Operators.md)
+完整列表：[Operators.md](Operators.md)
 
-## Graph Optimizations
+## 图优化
 
-全パスはデフォルトで有効です。デバッグやベンチマーク用にセッションオプションで制御できます。
+所有 pass 默认启用。可通过会话选项进行控制，用于调试或基准测试。
 
-| パス名 | 説明 |
+| pass 名称 | 说明 |
 |---|---|
-| `materialize_constants` | Constant op を初期化子に変換 |
-| `fold_constants` | 定数のみから成るサブグラフを事前計算 |
-| `fuse_pad_conv` | 零値 Pad → Conv の pads 属性に吸収 |
-| `eliminate_dropout` | Dropout ノード除去 |
-| `eliminate_identity` | Identity ノード除去 |
-| `fuse_layer_norm` | 分解された LayerNorm → LayerNormalization に融合 |
-| `fuse_rms_norm` | 分解された RMSNorm → RMSNormalization に融合 |
-| `fuse_hardswish` | Mul(x, HardSigmoid(x)) → HardSwish に融合 |
-| `fuse_conv_add_bias` | Conv + Add(定数) → bias に折込み |
-| `fuse_conv_batchnorm` | Conv + BatchNorm → Conv に融合 |
-| `fuse_conv_activation` | Conv + ReLU/Clip/LeakyReLU → FusedConv |
-| `fuse_conv_silu` | Conv + Sigmoid + Mul → Conv(SiLU) |
-| `fuse_matmul_add_bias` | MatMul + Add → FusedMatMul |
-| `fuse_mul_add_affine` | Mul + Add → FusedAffine |
-| `fuse_gelu` | Div→Erf→Add→Mul→Mul → FastGELU |
-| `fuse_conv_affine` | FusedConv + FusedAffine → post scale/bias に折込み |
-| `simplify_transposes` | 恒等 Transpose 除去と隣接 Transpose の合成 |
-| `eliminate_dead_nodes` | 未使用ノード除去 |
+| `materialize_constants` | 将 Constant 算子转换为初始化器 |
+| `fold_constants` | 预先计算仅由常量组成的子图 |
+| `fuse_pad_conv` | 将零值 Pad 吸收进 Conv 的 pads 属性 |
+| `eliminate_dropout` | 移除 Dropout 节点 |
+| `eliminate_identity` | 移除 Identity 节点 |
+| `fuse_layer_norm` | 将分解形式的 LayerNorm 融合为 LayerNormalization |
+| `fuse_rms_norm` | 将分解形式的 RMSNorm 融合为 RMSNormalization |
+| `fuse_hardswish` | 将 Mul(x, HardSigmoid(x)) 融合为 HardSwish |
+| `fuse_conv_add_bias` | 将 Conv + Add(常量) 折入 bias |
+| `fuse_conv_batchnorm` | 将 Conv + BatchNorm 融合为 Conv |
+| `fuse_conv_activation` | 将 Conv + ReLU/Clip/LeakyReLU 融合为 FusedConv |
+| `fuse_conv_silu` | 将 Conv + Sigmoid + Mul 融合为 Conv(SiLU) |
+| `fuse_matmul_add_bias` | 将 MatMul + Add 融合为 FusedMatMul |
+| `fuse_mul_add_affine` | 将 Mul + Add 融合为 FusedAffine |
+| `fuse_gelu` | 将 Div→Erf→Add→Mul→Mul 融合为 FastGELU |
+| `fuse_conv_affine` | 将 FusedConv + FusedAffine 折入 post scale/bias |
+| `simplify_transposes` | 移除恒等 Transpose 并合并相邻的 Transpose |
+| `eliminate_dead_nodes` | 移除未使用的节点 |
 
-## Kernel Optimizations
+## 内核优化
 
-`KernelConfig` で個々のカーネル最適化をオンオフできます:
+可通过 `KernelConfig` 开启或关闭各项内核优化：
 
 ```go
 kc := onnx.DefaultKernelConfig()
-kc.UseTiledGEMM = false  // tiled GEMM を無効化して比較
-kc.MaxThreads = 4        // 並列度を制限
+kc.UseTiledGEMM = false  // 禁用 tiled GEMM 以便对比
+kc.MaxThreads = 4        // 限制并行度
 
 sess, _ := onnx.NewSessionWithOptions(modelBytes,
     onnx.WithKernelConfig(kc),
 )
 ```
 
-| フィールド | デフォルト | 説明 |
+| 字段 | 默认值 | 说明 |
 |---|---|---|
-| `UseTiledGEMM` | true | Mc=128/Nc=192/Kc=128 tiled GEMM + microKernel4x8 + B パネルパッキング |
-| `UseDepthwiseKernel` | true | depthwise 直接カーネル（3×3 特化 + 任意 K×K、チャネル並列） |
-| `Use1x1FastPath` | true | 1×1 Conv で im2col をスキップ |
-| `UseConvTransposeGEMM` | true | ConvTranspose の GEMM 化 |
+| `UseTiledGEMM` | true | Mc=128/Nc=192/Kc=128 的 tiled GEMM + microKernel4x8 + B 面板打包 |
+| `UseDepthwiseKernel` | true | depthwise 直接内核（3×3 特化 + 任意 K×K、通道并行） |
+| `Use1x1FastPath` | true | 1×1 Conv 跳过 im2col |
+| `UseConvTransposeGEMM` | true | ConvTranspose 的 GEMM 化 |
 | `UsePoolFastPath` | true | MaxPool 2×2s1/s2 / 3×3s2 特化 |
-| `UseFastErf` | true | FastGELU 用の多項式近似 erf |
-| `UseParallelConv` | true | 大きな Conv の goroutine 並列化（ストリップ単位の動的分配） |
-| `UseParallelOps` | true | Conv 以外（MaxPool / MatMul / 活性化 / Resize / ReduceMean）の goroutine 並列化 |
-| `UseReduceFastPath` | true | ReduceMean の末尾連続軸 fast path（GAP / LayerNorm 形状） |
-| `UseWinograd` | true | 3×3 stride1 dense conv の Winograd F(2×2,3×3)（FLOP 1/2.25。丸めが直接法と異なる） |
-| `MaxThreads` | 0 | 最大 goroutine 並列数 (0 = `runtime.GOMAXPROCS`) |
+| `UseFastErf` | true | 用于 FastGELU 的多项式近似 erf |
+| `UseParallelConv` | true | 大尺寸 Conv 的 goroutine 并行化（按 strip 动态分配） |
+| `UseParallelOps` | true | Conv 以外算子（MaxPool / MatMul / 激活 / Resize / ReduceMean）的 goroutine 并行化 |
+| `UseReduceFastPath` | true | ReduceMean 末尾连续轴的 fast path（GAP / LayerNorm 形状） |
+| `UseWinograd` | true | 3×3 stride1 稠密卷积的 Winograd F(2×2,3×3)（FLOP 为直接法的 1/2.25；舍入结果与直接法不同） |
+| `UseSIMD` | true | **（P0 已落地；P1 / 完整接线待做）** float32 GEMM 的 AVX2+FMA SIMD 微内核（`internal/ops/gemm_f32_simd_amd64.go`、`gemm_packed_simd_amd64.go` 等）；仅 `GOEXPERIMENT=simd` 构建 + amd64 + AVX2/FMA 时启用（受本开关控制），默认构建回退纯 Go 标量。当前仅覆盖 P0 GEMM 路径，通用 tiled / `FusedMatMul` 等尚未完全接线；本机 GEMM 微内核约 10x，N150 未实测 |
+| `MaxThreads` | 0 | 最大 goroutine 并行数（0 = `runtime.GOMAXPROCS`） |
 
-大きな MaxPool / MatMul / 活性化などの並列化は `UseParallelOps`、並列度は `MaxThreads` で制御できます。
+大型 MaxPool / MatMul / 激活等算子的并行化由 `UseParallelOps` 控制，并行度由 `MaxThreads` 控制。
 
-## Profiling
+> [!NOTE]
+> SIMD 当前状态为 **P0 已落地、P1 / 完整接线待做**：只有使用 `GOEXPERIMENT=simd` 构建、平台为 amd64 且 CPU 支持 AVX2/FMA 时才可能启用 SIMD 内核；默认构建始终回退到纯 Go 标量内核。已落地的 GEMM 微内核在本机约 10x，但仍只覆盖 P0 GEMM 路径，通用 tiled / `FusedMatMul` 等尚未完全接线，且 N150 未实测；不应将其视为全部完成或据此推断 N150 性能。
 
-内蔵プロファイラを使って、op 種別ごと・ノードごとの実行時間やメモリ割り当てを計測できます。
+## 性能分析
+
+使用内置 profiler 可以按算子类型和按节点统计执行时间及内存分配：
 
 ```go
 prof := onnx.NewProfiler()
@@ -231,11 +458,11 @@ sess, _ := onnx.NewSessionWithOptions(modelBytes,
 
 outputs, _ := sess.Run(input)
 
-// op 種別ごとのサマリー表示
+// 按算子类型输出汇总
 fmt.Println(prof.Summary())
 ```
 
-出力例:
+输出示例：
 
 ```
 Op Profiling Summary (total: 45.2ms)
@@ -249,19 +476,19 @@ Relu                            24       3.1      0.129         0.0  (6.9%)
 
 ### Profiler API
 
-| メソッド | 説明 |
+| 方法 | 说明 |
 |---|---|
-| `NewProfiler()` | プロファイラを作成（初期状態は無効） |
-| `Enable()` / `Disable()` | プロファイリングの有効化 / 無効化 |
-| `Reset()` | 収集済みデータをクリア |
-| `Summary()` | サマリー文字列を返す |
-| `Results()` | op 種別ごとの結果を取得（合計時間の降順） |
-| `NodeResults()` | ノード単位の結果を取得（合計時間の降順） |
-| `TotalNs()` | プロファイル合計時間（ナノ秒）を返す |
+| `NewProfiler()` | 创建 profiler（初始状态为禁用） |
+| `Enable()` / `Disable()` | 启用 / 禁用性能分析 |
+| `Reset()` | 清空已收集的数据 |
+| `Summary()` | 返回汇总字符串 |
+| `Results()` | 获取按算子类型划分的结果（按总耗时降序） |
+| `NodeResults()` | 获取按节点划分的结果（按总耗时降序） |
+| `TotalNs()` | 返回性能分析总耗时（纳秒） |
 
-## Development
+## 开发
 
-### ビルド・テスト
+### 构建与测试
 
 ```bash
 go build ./...
@@ -269,29 +496,87 @@ go vet ./...
 go test -v -timeout 0 ./...
 ```
 
-### テストデータ生成
+> 说明：测试会读取 `testdata/` 下生成的测试用例，CI 中也是先生成测试数据再执行测试；首次运行完整测试前，建议先完成下一节的“测试与数据生成（含 random 模型）”步骤。
+>
+> 最新验证（本次更新）：`MELOTTS_MODEL_DIR=/root/n150/work/tts-model go test -count=1 ./...` 全绿（含 `stt/sensevoice` 约 38s；`tts/melotts` 前端测试需设置 `MELOTTS_MODEL_DIR`，未设置时 Skip；TTS 模型 smoke test 默认 Skip，需 `MELOTTS_E2E=1`），`go vet ./...` 通过；`GOEXPERIMENT=simd go test ./internal/ops ./onnx ./tts/melotts` 通过；`git diff --check` 干净。完整的 TTS/STT 模型推理测试耗时且占用较多内存；机器内存紧张时请按包内 README 使用轻量测试命令，不要并发运行大模型测试。
+
+### 测试与数据生成（含 random 模型）
+
+生成测试数据（原有命令保持不变；`testdata/generate_test_models.py` 现已新增 `random_session` 用例）：
 
 ```bash
 pip install -r requirements.txt
 python testdata/generate_test_models.py
 ```
 
-### HTML ベンチマークレポート
+> 说明：测试数据生成需要 Python，并安装 `requirements.txt` 中列出的 `numpy`、`onnx`、`onnxruntime`。CI 中固定使用 Python 3.12（较新的 Python 版本可能尚无 `onnxruntime` wheel，从而导致数据生成失败）。若系统没有 `python` 命令，可改用 `python3`。
+>
+> 生成的测试数据目录（`testdata/ops/`、`testdata/ml/`、`testdata/models/`、`testdata/random/`）已在 `.gitignore` 中忽略。其中 `testdata/random/session/model.onnx` 由 `gen_random_session()` 生成，供会话级随机种子测试使用：该模型包含 1 个带显式 `seed` 的 `RandomNormalLike` 节点和 2 个无 `seed` 的节点，**不参与 ONNX Runtime 逐元素对比**，仅用于 Go 测试验证随机性行为。
+
+本 fork 新增的测试：
+
+| 测试文件 | 覆盖内容 |
+|---|---|
+| `onnx/random_seed_test.go` | 种子派生（会话 seed / 运行序号 / 节点序号）、节点 seed 注入且不修改原 IR、固定/随机模式的运行序号 |
+| `onnx/random_session_test.go` | 同一 Session 固定 seed 时多次 `Run` / `RunDebug` 可复现；不同会话 seed 生效；节点显式 `seed` 优先；默认每次 `Run` 变化；同一次运行中多个无 seed 节点输出不同 |
+| `internal/ops/random_test.go` | `RandomNormal`、`RandomNormalLike`、`RandomUniform`、`RandomUniformLike`、`Bernoulli`、`Multinomial` 的形状、dtype、分布统计、seed 可复现性与错误路径 |
+| `internal/ops/matmul_integer_test.go` | `MatMulInteger` 的 uint8/int8、标量零点、int32 输出、3-D A × 2-D B 与错误路径 |
+| `internal/ops/conv_transpose_1d_test.go` | 1-D `ConvTranspose` 的输出长度、padding、stride、bias 与维度分派 |
+| `internal/ops/cast_bool_test.go` | bool（uint8）到 int64 / int32 / float64 的 `Cast` |
+| `internal/materialize/uint8_scalar_test.go` | `uint8` / `int8` 标量数据存于 `int32_data` 的初始化器 |
+
+示例运行命令（可按需选择）：
+
+```bash
+go test -v ./onnx -run 'TestRandomSessionSeed|TestRandomNodeSeedDerivation|TestNodeForExecutionInjectsSeed|TestBeginRunSeedMode'
+go test -v ./internal/ops -run 'TestRandom|TestBernoulli|TestMultinomial|TestMatMulInteger|TestConvTranspose1D|TestCastFromBool'
+go test -v ./internal/materialize -run TestMaterializeUint8ScalarFromInt32Data
+```
+
+> 说明：`onnx/random_session_test.go` 依赖生成的 `testdata/random/session/model.onnx`；若尚未生成，该测试会跳过（`t.Skipf`），因此运行前需先执行上面的数据生成命令。随机算子不与 ONNX Runtime 做数值对比；README 中提到的 MeloTTS 零噪声对照（图级约 1e-9；端到端 `你好世界。` 的 maxAbs=5.65e-6、meanAbs=9.2e-8）均属于外部验证，不是仓库自动测试。
+
+### TTS / STT 测试
+
+TTS 前端测试（不加载 ONNX 模型；需要模型目录中的 `lexicon.txt`、`tokens.txt` 与四个规则 FST；未设置 `MELOTTS_MODEL_DIR` 时 Skip）：
+
+```bash
+MELOTTS_MODEL_DIR=/path/to/vits-melo-tts-zh_en \
+  go test -v ./tts/melotts -run 'TestFSTNormalization|TestFrontendTokenization'
+```
+
+TTS 模型 smoke test（默认 Skip；需同时设置 `MELOTTS_E2E=1` 与 `MELOTTS_MODEL_DIR`，合成 `"。"`，约 12s/次）：
+
+```bash
+MELOTTS_MODEL_DIR=/path/to/vits-melo-tts-zh_en MELOTTS_E2E=1 \
+  go test -v ./tts/melotts -run TestSynthesizeShortTextSmoke
+```
+
+STT 测试（模型/音频缺失时相关测试自动 Skip；可用 `SENSEVOICE_MODEL_DIR`、`SENSEVOICE_AUDIO_DIR` 覆盖默认路径；模型集成测试约 38s、内存占用较大）：
+
+```bash
+go test -v ./stt/sensevoice
+```
+
+> 说明：`tts/melotts` 默认只运行前端/后处理单测（不加载 170MB 模型）；模型 smoke test 由 `MELOTTS_E2E=1` 门控，默认 Skip，端到端数值对照为外部验证。`stt/sensevoice` 的 `TestPerfMetrics` 默认跳过（需 `SENSEVOICE_PERF=1`），性能命令与结果见 [stt/sensevoice/README.md](stt/sensevoice/README.md) 与 [stt/sensevoice/PERF.md](stt/sensevoice/PERF.md)。
+
+### 生成 HTML 基准测试报告
 
 ```bash
 go test -v ./onnx -run TestGenerateReport
 ```
 
-### 新しいオペレーターの追加
+### 新增算子
 
-1. `internal/ops/` の適切なファイルに `opXxx` を実装
-2. `internal/ops/opset.go` の `RegisterAll` に登録
-3. `internal/ops/all_ops_test.go` の `unitTestedOps` に追加（`TestRegisterAllHasUnitCoverage` が網羅性を強制）
-4. 同ファイルに unit test を追加
-5. `testdata/generate_test_models.py` に Python ORT 比較テストを追加
+1. 在 `internal/ops/` 下的合适文件中实现 `opXxx`
+2. 在 `internal/ops/opset.go` 的 `RegisterAll` 中注册
+3. 在 `internal/ops/all_ops_test.go` 的 `unitTestedOps` 中添加（`TestRegisterAllHasUnitCoverage` 会强制检查覆盖率）
+4. 在同一文件中添加单元测试
+5. 在 `testdata/generate_test_models.py` 中添加 Python ORT 对比测试
 
-# Author
-高橋かずひと(https://x.com/KzhtTkhs)
+> 说明：随机算子不参与 ORT 逐元素数值对比，其测试方式为 Go 单测与会话随机性测试（见 `internal/ops/random_test.go`、`onnx/random_session_test.go`）；若新增算子暂未加入 ORT 对比，需在 `Operators.md` 的 `Test` 列如实留空。
 
-# License
-ONNX Pure Go Interpreter is under [MIT license](LICENSE).<br>
+# 作者
+高橋かずひと（Kazuhito Takahashi）(https://x.com/KzhtTkhs)
+
+# 许可证
+ONNX Pure Go Interpreter 采用 [MIT 许可证](LICENSE)。<br>

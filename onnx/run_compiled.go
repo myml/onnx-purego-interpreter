@@ -172,7 +172,7 @@ func (s *Session) executeCompiledInstruction(inst *lowering.Instruction, plan *l
 	if inst.ScanControl != nil {
 		return s.executeCompiledScan(inst, plan, slots, inputs)
 	}
-	return inst.OpFunc(inst.Node, inputs)
+	return inst.OpFunc(s.nodeForExecution(inst.Node), inputs)
 }
 
 func (s *Session) executeCompiledInstructionDebug(inst *lowering.Instruction, plan *lowering.Plan, slots []tensor.Tensor, inputs []tensor.Tensor, prefix string, values map[string]tensor.Tensor) ([]tensor.Tensor, error) {
@@ -185,7 +185,7 @@ func (s *Session) executeCompiledInstructionDebug(inst *lowering.Instruction, pl
 	if inst.ScanControl != nil {
 		return s.executeCompiledScan(inst, plan, slots, inputs)
 	}
-	return inst.OpFunc(inst.Node, inputs)
+	return inst.OpFunc(s.nodeForExecution(inst.Node), inputs)
 }
 
 func (s *Session) executeCompiledIf(inst *lowering.Instruction, plan *lowering.Plan, slots []tensor.Tensor, inputs []tensor.Tensor) ([]tensor.Tensor, error) {

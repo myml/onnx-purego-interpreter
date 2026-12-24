@@ -1,0 +1,842 @@
+[
+ {
+  "text": "今天是2026年12月24日。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "今天是2026年12月24日。"
+ },
+ {
+  "text": "今天是2026年12月24日。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "今天是二零二六年12月24日。"
+ },
+ {
+  "text": "今天是2026年12月24日。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "今天是二千零二十六年十二月二十四日。"
+ },
+ {
+  "text": "今天是2026年12月24日。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "今天是2026年12月24日。"
+ },
+ {
+  "text": "今天是2026年12月24日。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "今天是2026年12月24日。"
+ },
+ {
+  "text": "今天是2026年12月24日。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "今天是二零二六年十二月二十四日。"
+ },
+ {
+  "text": "今天是2026年12月24日。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "今天是二零二六年十二月二十四日。"
+ },
+ {
+  "text": "气温零下3.5度。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "气温零下3.5度。"
+ },
+ {
+  "text": "气温零下3.5度。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "气温零下3.5度。"
+ },
+ {
+  "text": "气温零下3.5度。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "气温零下三点五度。"
+ },
+ {
+  "text": "气温零下3.5度。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "气温零下3.5度。"
+ },
+ {
+  "text": "气温零下3.5度。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "气温零下3.5度。"
+ },
+ {
+  "text": "气温零下3.5度。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "气温零下三点五度。"
+ },
+ {
+  "text": "气温零下3.5度。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "气温零下三点五度。"
+ },
+ {
+  "text": "订单金额是1234.56元。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "订单金额是1234.56元。"
+ },
+ {
+  "text": "订单金额是1234.56元。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "订单金额是1234.56元。"
+ },
+ {
+  "text": "订单金额是1234.56元。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "订单金额是一千二百三十四点五六元。"
+ },
+ {
+  "text": "订单金额是1234.56元。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "订单金额是1234.56元。"
+ },
+ {
+  "text": "订单金额是1234.56元。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "订单金额是1234.56元。"
+ },
+ {
+  "text": "订单金额是1234.56元。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "订单金额是一千二百三十四点五六元。"
+ },
+ {
+  "text": "订单金额是1234.56元。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "订单金额是一千二百三十四点五六元。"
+ },
+ {
+  "text": "请拨打13800138000。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "请拨打13800138000。"
+ },
+ {
+  "text": "请拨打13800138000。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "请拨打13800138000。"
+ },
+ {
+  "text": "请拨打13800138000。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "请拨打一百三十八亿零一十三万八千。"
+ },
+ {
+  "text": "请拨打13800138000。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "请拨打幺三八零零一三八零零零。"
+ },
+ {
+  "text": "请拨打13800138000。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "请拨打13800138000。"
+ },
+ {
+  "text": "请拨打13800138000。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "请拨打一百三十八亿零一十三万八千。"
+ },
+ {
+  "text": "请拨打13800138000。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "请拨打幺三八零零一三八零零零。"
+ },
+ {
+  "text": "请拨打010-12345678。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "请拨打010-12345678。"
+ },
+ {
+  "text": "请拨打010-12345678。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "请拨打010-12345678。"
+ },
+ {
+  "text": "请拨打010-12345678。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "请拨打零十-一千二百三十四万五千六百七十八。"
+ },
+ {
+  "text": "请拨打010-12345678。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "请拨打010-12345678。"
+ },
+ {
+  "text": "请拨打010-12345678。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "请拨打010-12345678。"
+ },
+ {
+  "text": "请拨打010-12345678。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "请拨打零十-一千二百三十四万五千六百七十八。"
+ },
+ {
+  "text": "请拨打010-12345678。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "请拨打零十-一千二百三十四万五千六百七十八。"
+ },
+ {
+  "text": "2026年12月24日13800138000",
+  "ruleset": "none",
+  "rules": [],
+  "want": "2026年12月24日13800138000"
+ },
+ {
+  "text": "2026年12月24日13800138000",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "二零二六年12月24日13800138000"
+ },
+ {
+  "text": "2026年12月24日13800138000",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "二千零二十六年十二月二十四日一百三十八亿零一十三万八千"
+ },
+ {
+  "text": "2026年12月24日13800138000",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "2026年12月24日幺三八零零一三八零零零"
+ },
+ {
+  "text": "2026年12月24日13800138000",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "2026年12月24日13800138000"
+ },
+ {
+  "text": "2026年12月24日13800138000",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "二零二六年十二月二十四日一百三十八亿零一十三万八千"
+ },
+ {
+  "text": "2026年12月24日13800138000",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "二零二六年十二月二十四日幺三八零零一三八零零零"
+ },
+ {
+  "text": "副行长。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "副行长。"
+ },
+ {
+  "text": "副行长。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "副行长。"
+ },
+ {
+  "text": "副行长。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "副行长。"
+ },
+ {
+  "text": "副行长。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "副行长。"
+ },
+ {
+  "text": "副行长。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "副#$|行长|$#。"
+ },
+ {
+  "text": "副行长。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "副#$|行长|$#。"
+ },
+ {
+  "text": "副行长。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "副#$|行长|$#。"
+ },
+ {
+  "text": "银行行长在重庆银行行走。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "银行行长在重庆银行行走。"
+ },
+ {
+  "text": "银行行长在重庆银行行走。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "银行行长在重庆银行行走。"
+ },
+ {
+  "text": "银行行长在重庆银行行走。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "银行行长在重庆银行行走。"
+ },
+ {
+  "text": "银行行长在重庆银行行走。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "银行行长在重庆银行行走。"
+ },
+ {
+  "text": "银行行长在重庆银行行走。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "银行#$|行长|$#在重庆银行行走。"
+ },
+ {
+  "text": "银行行长在重庆银行行走。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "银行#$|行长|$#在重庆银行行走。"
+ },
+ {
+  "text": "银行行长在重庆银行行走。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "银行#$|行长|$#在重庆银行行走。"
+ },
+ {
+  "text": "1+1=2。",
+  "ruleset": "none",
+  "rules": [],
+  "want": "1+1=2。"
+ },
+ {
+  "text": "1+1=2。",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "1+1=2。"
+ },
+ {
+  "text": "1+1=2。",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "一+一=二。"
+ },
+ {
+  "text": "1+1=2。",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "1+1=2。"
+ },
+ {
+  "text": "1+1=2。",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "1+1=2。"
+ },
+ {
+  "text": "1+1=2。",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "一+一=二。"
+ },
+ {
+  "text": "1+1=2。",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "一+一=二。"
+ },
+ {
+  "text": "13800138000",
+  "ruleset": "none",
+  "rules": [],
+  "want": "13800138000"
+ },
+ {
+  "text": "13800138000",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "13800138000"
+ },
+ {
+  "text": "13800138000",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "一百三十八亿零一十三万八千"
+ },
+ {
+  "text": "13800138000",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "幺三八零零一三八零零零"
+ },
+ {
+  "text": "13800138000",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "13800138000"
+ },
+ {
+  "text": "13800138000",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "一百三十八亿零一十三万八千"
+ },
+ {
+  "text": "13800138000",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "幺三八零零一三八零零零"
+ },
+ {
+  "text": "138-0013-8000",
+  "ruleset": "none",
+  "rules": [],
+  "want": "138-0013-8000"
+ },
+ {
+  "text": "138-0013-8000",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "138-0013-8000"
+ },
+ {
+  "text": "138-0013-8000",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "一百三十八-零零十三-八千"
+ },
+ {
+  "text": "138-0013-8000",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "138-0013-8000"
+ },
+ {
+  "text": "138-0013-8000",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "138-0013-8000"
+ },
+ {
+  "text": "138-0013-8000",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "一百三十八-零零十三-八千"
+ },
+ {
+  "text": "138-0013-8000",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "一百三十八-零零十三-八千"
+ },
+ {
+  "text": "+8613800138000",
+  "ruleset": "none",
+  "rules": [],
+  "want": "+8613800138000"
+ },
+ {
+  "text": "+8613800138000",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "+8613800138000"
+ },
+ {
+  "text": "+8613800138000",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "+八千六百一十三亿八千零一万三千八百零"
+ },
+ {
+  "text": "+8613800138000",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "+86幺三八零零一三八零零零"
+ },
+ {
+  "text": "+8613800138000",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "+8613800138000"
+ },
+ {
+  "text": "+8613800138000",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "+八千六百一十三亿八千零一万三千八百零"
+ },
+ {
+  "text": "+8613800138000",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "+八十六幺三八零零一三八零零零"
+ },
+ {
+  "text": "400-800-8888",
+  "ruleset": "none",
+  "rules": [],
+  "want": "400-800-8888"
+ },
+ {
+  "text": "400-800-8888",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "400-800-8888"
+ },
+ {
+  "text": "400-800-8888",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "四百-八百-八千八百八十八"
+ },
+ {
+  "text": "400-800-8888",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "400-800-8888"
+ },
+ {
+  "text": "400-800-8888",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "400-800-8888"
+ },
+ {
+  "text": "400-800-8888",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "四百-八百-八千八百八十八"
+ },
+ {
+  "text": "400-800-8888",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "四百-八百-八千八百八十八"
+ },
+ {
+  "text": "010-12345678",
+  "ruleset": "none",
+  "rules": [],
+  "want": "010-12345678"
+ },
+ {
+  "text": "010-12345678",
+  "ruleset": "date",
+  "rules": [
+   "date.fst"
+  ],
+  "want": "010-12345678"
+ },
+ {
+  "text": "010-12345678",
+  "ruleset": "number",
+  "rules": [
+   "number.fst"
+  ],
+  "want": "零十-一千二百三十四万五千六百七十八"
+ },
+ {
+  "text": "010-12345678",
+  "ruleset": "phone",
+  "rules": [
+   "phone.fst"
+  ],
+  "want": "010-12345678"
+ },
+ {
+  "text": "010-12345678",
+  "ruleset": "heteronym",
+  "rules": [
+   "new_heteronym.fst"
+  ],
+  "want": "010-12345678"
+ },
+ {
+  "text": "010-12345678",
+  "ruleset": "all_app",
+  "rules": [
+   "date.fst",
+   "number.fst",
+   "phone.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "零十-一千二百三十四万五千六百七十八"
+ },
+ {
+  "text": "010-12345678",
+  "ruleset": "phone_first",
+  "rules": [
+   "date.fst",
+   "phone.fst",
+   "number.fst",
+   "new_heteronym.fst"
+  ],
+  "want": "零十-一千二百三十四万五千六百七十八"
+ }
+]

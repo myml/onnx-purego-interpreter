@@ -1,4 +1,4 @@
-**English** | [日本語](README.md)
+**English** | [日本語](README_JA.md) | [中文](README.md)
 
 # ONNX Pure Go Interpreter
 

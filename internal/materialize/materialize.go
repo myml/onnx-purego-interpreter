@@ -1,4 +1,4 @@
-﻿package materialize
+package materialize
 
 import (
 	"encoding/binary"
@@ -138,6 +138,15 @@ func Tensor(init *ir.Initializer) (tensor.Tensor, error) {
 			copy(data, init.RawData)
 			return tensor.NewDense[uint8](shape, data), nil
 		}
+		// ONNX 允许把 uint8/int8 标量或小张量存放在 int32_data 中，
+		// 例如量化模型的 zero_point 初始化器。这里必须显式转换。
+		if len(init.Int32Data) > 0 {
+			data := make([]uint8, len(init.Int32Data))
+			for i, v := range init.Int32Data {
+				data[i] = uint8(v)
+			}
+			return tensor.NewDense[uint8](shape, data), nil
+		}
 		if elementCount(init.Shape) == 0 {
 			return tensor.NewDense[uint8](shape, []uint8{}), nil
 		}
@@ -148,6 +157,14 @@ func Tensor(init *ir.Initializer) (tensor.Tensor, error) {
 			data := make([]int8, n)
 			for i := 0; i < n; i++ {
 				data[i] = int8(init.RawData[i])
+			}
+			return tensor.NewDense[int8](shape, data), nil
+		}
+		// 与 uint8 相同：支持 ONNX 以 int32_data 存储 int8 标量。
+		if len(init.Int32Data) > 0 {
+			data := make([]int8, len(init.Int32Data))
+			for i, v := range init.Int32Data {
+				data[i] = int8(v)
 			}
 			return tensor.NewDense[int8](shape, data), nil
 		}

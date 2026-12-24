@@ -23,6 +23,7 @@ func RegisterAll(r *Registry, config ...*KernelConfig) {
 
 	// MatMul ops (config-aware: tiled GEMM)
 	r.Register("MatMul", makeMatMul(kc))
+	r.Register("MatMulInteger", opMatMulInteger)
 	r.Register("Gemm", opGemm)
 
 	// Activation ops
@@ -61,6 +62,14 @@ func RegisterAll(r *Registry, config ...*KernelConfig) {
 	r.Register("Constant", opConstant)
 	r.Register("Identity", opIdentity)
 	r.Register("Gather", opGather)
+
+	// 随机算子（opset 18 目标模型与标准算子组所需）
+	r.Register("RandomNormal", opRandomNormal)
+	r.Register("RandomNormalLike", opRandomNormalLike)
+	r.Register("RandomUniform", opRandomUniform)
+	r.Register("RandomUniformLike", opRandomUniformLike)
+	r.Register("Bernoulli", opBernoulli)
+	r.Register("Multinomial", opMultinomial)
 
 	// Extra ops (Model Zoo models)
 	r.Register("Dropout", opDropout)
@@ -201,6 +210,12 @@ func RegisterAll(r *Registry, config ...*KernelConfig) {
 	r.Register("MelWeightMatrix", opMelWeightMatrix)
 	r.Register("RoiAlign", opRoiAlign)
 	r.Register("DeformConv", opDeformConv)
+	// Attention / RotaryEmbedding 是 com.microsoft 贡献域的算子，规范注册键应带域。
+	// 同时保留无域别名：既兼容旧版导出器把贡献算子写在默认域的模型，也兼容
+	// 直接按 "Attention" 查表的历史代码/测试；analysis 会把 default 域与
+	// com.microsoft 域均视为受支持（具体 op 仍需在对应键下注册）。
+	r.Register("com.microsoft::Attention", opAttention)
+	r.Register("com.microsoft::RotaryEmbedding", opRotaryEmbedding)
 	r.Register("Attention", opAttention)
 	r.Register("RotaryEmbedding", opRotaryEmbedding)
 
@@ -208,4 +223,25 @@ func RegisterAll(r *Registry, config ...*KernelConfig) {
 	r.Register("FastGELU", makeFastGELU(kc))
 	r.Register("FusedMatMul", opFusedMatMul)
 	r.Register("FusedAffine", opFusedAffine)
+}
+
+// RegisteredOpDomains 返回 RegisterAll 当前注册的算子按 domain 分组的结果。
+// 默认域使用空串作为 key；带域算子（如 ai.onnx.ml::ZipMap、com.microsoft::Attention）
+// 归入对应 domain。analysis 层用它判断"未知域/不支持的算子"，避免另维护一份名单而漂移。
+// 返回的切片顺序不保证稳定，调用方如需确定性输出应自行排序。
+func RegisteredOpDomains() map[string][]string {
+	reg := NewRegistry()
+	RegisterAll(reg)
+	out := make(map[string][]string)
+	for key := range reg.ops {
+		domain, op := "", key
+		for i := 0; i+1 < len(key); i++ {
+			if key[i] == ':' && key[i+1] == ':' {
+				domain, op = key[:i], key[i+2:]
+				break
+			}
+		}
+		out[domain] = append(out[domain], op)
+	}
+	return out
 }

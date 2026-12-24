@@ -52,6 +52,7 @@ testdata/.tmp_ultralytics_export/
 testdata/ops/
 testdata/ml/
 testdata/models/
+testdata/random/
 testdata/.cache_pinto/
 
 # Generated reports

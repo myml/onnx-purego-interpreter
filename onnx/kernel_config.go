@@ -17,6 +17,7 @@ type KernelConfig struct {
 	UseParallelOps       bool // goroutine parallelism for non-Conv ops (pool/matmul/activation/resize/reduce)
 	UseReduceFastPath    bool // ReduceMean trailing-axes fast path (GAP/LN shapes)
 	UseWinograd          bool // Winograd F(2x2,3x3) for 3x3 stride-1 dense conv
+	UseSIMD              bool // float32 GEMM(tiled/packed) 启用 AVX2+FMA SIMD 内核；仅 GOEXPERIMENT=simd 构建且 CPU 支持时生效
 	MaxThreads           int  // max goroutines for parallel ops (0 = runtime.GOMAXPROCS)
 }
 
@@ -34,6 +35,7 @@ func DefaultKernelConfig() *KernelConfig {
 		UseParallelOps:       true,
 		UseReduceFastPath:    true,
 		UseWinograd:          true,
+		UseSIMD:              true,
 		MaxThreads:           0,
 	}
 }
@@ -54,6 +56,7 @@ func (kc *KernelConfig) toInternal() *ops.KernelConfig {
 		UseParallelOps:       kc.UseParallelOps,
 		UseReduceFastPath:    kc.UseReduceFastPath,
 		UseWinograd:          kc.UseWinograd,
+		UseSIMD:              kc.UseSIMD,
 		MaxThreads:           kc.MaxThreads,
 	}
 }

@@ -124,7 +124,7 @@ func validateInputCount(node *ir.Node) error {
 		}
 	}
 	switch node.OpType {
-	case "Add", "Sub", "Mul", "Div", "MatMul", "Gather", "Reshape", "Gemm":
+	case "Add", "Sub", "Mul", "Div", "MatMul", "MatMulInteger", "Gather", "Reshape", "Gemm":
 		if count < 2 {
 			return fmt.Errorf("analysis: node %s (%s) expects at least 2 inputs", node.Name, node.OpType)
 		}
@@ -143,6 +143,10 @@ func validateInputCount(node *ir.Node) error {
 	case "If":
 		if count < 1 {
 			return fmt.Errorf("analysis: node %s (%s) expects a condition input", node.Name, node.OpType)
+		}
+	case "RandomNormalLike", "RandomUniformLike", "Bernoulli", "Multinomial":
+		if count < 1 {
+			return fmt.Errorf("analysis: node %s (%s) expects at least 1 input", node.Name, node.OpType)
 		}
 	}
 	return nil
@@ -199,6 +203,12 @@ func inferOutputs(g *ir.Graph, node *ir.Node, inputs []valueInfo) ([]valueInfo, 
 			return []valueInfo{{dtype: firstKnownDType(inputs)}}, nil
 		}
 		return []valueInfo{{dtype: dtype, shape: shape}}, nil
+	case "MatMulInteger":
+		_, shape, err := inferMatMul(inputs[0], inputs[1])
+		if err != nil {
+			return []valueInfo{{dtype: ir.DataTypeInt32}}, nil
+		}
+		return []valueInfo{{dtype: ir.DataTypeInt32, shape: shape}}, nil
 	case "Reshape":
 		return []valueInfo{{dtype: inputs[0].dtype, shape: inferReshape(g, node, inputs)}}, nil
 	case "Transpose":
@@ -250,8 +260,45 @@ func inferOutputs(g *ir.Graph, node *ir.Node, inputs []valueInfo) ([]valueInfo, 
 		return []valueInfo{{dtype: inferConstantOfShapeDType(node), shape: nil}}, nil
 	case "If":
 		return inferIfOutputs(node), nil
+	case "RandomNormalLike", "RandomUniformLike":
+		return []valueInfo{{dtype: inferRandomOutputDType(node, inputs[0].dtype), shape: cloneShape(inputs[0].shape)}}, nil
+	case "RandomNormal", "RandomUniform":
+		return []valueInfo{{dtype: inferRandomOutputDType(node, ir.DataTypeFloat), shape: inferRandomShape(node)}}, nil
+	case "Bernoulli":
+		return []valueInfo{{dtype: inferRandomOutputDType(node, inputs[0].dtype), shape: cloneShape(inputs[0].shape)}}, nil
+	case "Multinomial":
+		outShape := ir.Shape(nil)
+		if len(inputs[0].shape) == 2 {
+			outShape = ir.Shape{inputs[0].shape[0], node.GetAttrInt("sample_size", 1)}
+		}
+		return []valueInfo{{dtype: inferRandomOutputDType(node, ir.DataTypeInt32), shape: outShape}}, nil
 	}
 	return make([]valueInfo, len(node.Outputs)), nil
+}
+
+// inferRandomOutputDType 读取随机算子的 dtype 属性；未指定时返回默认 dtype。
+func inferRandomOutputDType(node *ir.Node, def ir.DataType) ir.DataType {
+	if attr, ok := node.Attrs["dtype"]; ok {
+		if dtype, ok := attr.(ir.AttrInt); ok {
+			return ir.DataType(dtype.Value)
+		}
+	}
+	return def
+}
+
+// inferRandomShape 读取 RandomNormal/RandomUniform 的 shape 属性。
+func inferRandomShape(node *ir.Node) ir.Shape {
+	attr, ok := node.Attrs["shape"]
+	if !ok {
+		return nil
+	}
+	ints, ok := attr.(ir.AttrInts)
+	if !ok {
+		return nil
+	}
+	shape := make(ir.Shape, len(ints.Value))
+	copy(shape, ints.Value)
+	return shape
 }
 
 func inferIfOutputs(node *ir.Node) []valueInfo {
@@ -874,80 +921,4 @@ func product(shape ir.Shape) int64 {
 		prod *= d
 	}
 	return prod
-}
-
-// opsetMinVersion defines the minimum opset version required for each operator.
-// Operators not listed here have no minimum version constraint.
-var opsetMinVersion = map[string]int64{
-	"Mish":               18,
-	"GroupNormalization":  18,
-	"Gelu":               20,
-	"GridSample":         16,
-	"Trilu":              14,
-	"Einsum":             12,
-	"DynamicQuantizeLinear": 11,
-}
-
-// ValidateOpsetCompatibility checks that each node's opset version is
-// compatible with known opset-sensitive behaviors. Returns warnings (not errors)
-// for potential issues.
-func ValidateOpsetCompatibility(g *ir.Graph) []string {
-	var warnings []string
-	for _, node := range g.Nodes {
-		v := node.OpsetVersion
-		if v == 0 {
-			continue // no opset info available
-		}
-
-		// Check minimum version requirements
-		if minVer, ok := opsetMinVersion[node.OpType]; ok {
-			if v < minVer {
-				warnings = append(warnings, fmt.Sprintf(
-					"node %q (%s): opset %d < minimum %d for this operator",
-					node.Name, node.OpType, v, minVer))
-			}
-		}
-
-		// Check opset-sensitive semantics
-		switch node.OpType {
-		case "Softmax", "LogSoftmax":
-			// opset < 13: default axis=1 (flatten), >= 13: default axis=-1
-			if v < 13 {
-				if _, ok := node.Attrs["axis"]; !ok {
-					warnings = append(warnings, fmt.Sprintf(
-						"node %q (%s): opset %d < 13, default axis=1 (flatten mode)",
-						node.Name, node.OpType, v))
-				}
-			}
-		case "ReduceMean", "ReduceMax", "ReduceMin", "ReduceProd", "ReduceSum",
-			"ReduceSumSquare", "ReduceL1", "ReduceL2", "ReduceLogSum", "ReduceLogSumExp":
-			// opset < 18: axes from attribute; >= 18: axes from input
-			if v >= 18 {
-				if _, ok := node.Attrs["axes"]; ok {
-					warnings = append(warnings, fmt.Sprintf(
-						"node %q (%s): opset %d >= 18 but axes specified as attribute (should be input)",
-						node.Name, node.OpType, v))
-				}
-			}
-		case "Resize":
-			// opset 10: no coordinate_transformation_mode
-			if v <= 10 {
-				if _, ok := node.Attrs["coordinate_transformation_mode"]; ok {
-					warnings = append(warnings, fmt.Sprintf(
-						"node %q (Resize): opset %d <= 10 but coordinate_transformation_mode specified",
-						node.Name, v))
-				}
-			}
-		case "Squeeze", "Unsqueeze":
-			// opset < 13: axes from attribute; >= 13: axes from input
-			if v >= 13 {
-				if _, ok := node.Attrs["axes"]; ok {
-					warnings = append(warnings, fmt.Sprintf(
-						"node %q (%s): opset %d >= 13 but axes specified as attribute (should be input)",
-						node.Name, node.OpType, v))
-				}
-			}
-		}
-	}
-	return warnings
 }

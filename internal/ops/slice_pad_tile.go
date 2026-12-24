@@ -269,87 +269,110 @@ func padDenseWithMode[T tensor.Numeric](t *tensor.Dense[T], pads []int64, constV
 	ndim := shape.NDim()
 	pads = normalizePads(pads, ndim)
 	outShape := make(tensor.Shape, ndim)
+	// 逐维拆分正 padding 与负 padding（负值表示裁剪）。ONNX Pad（opset 11+）允许
+	// 负 pads；用输出坐标映射到裁剪后的源坐标，避免负下标。
+	type dimMap struct {
+		padBegin int // 正的开头 padding
+		cropLen  int // 裁剪后的有效长度
+		cropAt   int // 裁剪后在原维度中的起始坐标
+	}
+	maps := make([]dimMap, ndim)
 	for d := 0; d < ndim; d++ {
-		outShape[d] = shape[d] + int(pads[d]) + int(pads[ndim+d])
+		begin := int(pads[d])
+		endPad := int(pads[ndim+d])
+		cropAt := 0
+		if begin < 0 {
+			cropAt = -begin
+		}
+		cropEnd := shape[d]
+		if endPad < 0 {
+			cropEnd += endPad
+		}
+		cropLen := cropEnd - cropAt
+		if cropLen < 0 {
+			cropLen = 0
+		}
+		padBegin := 0
+		if begin > 0 {
+			padBegin = begin
+		}
+		padEnd := 0
+		if endPad > 0 {
+			padEnd = endPad
+		}
+		outShape[d] = padBegin + cropLen + padEnd
+		maps[d] = dimMap{padBegin: padBegin, cropLen: cropLen, cropAt: cropAt}
+	}
+	out := make([]T, outShape.Size())
+	isConstant := mode != "reflect" && mode != "edge"
+	// 常数填充模式下先填常数；其它模式默认 0，有效位置再覆盖。
+	if isConstant && constVal != 0 {
+		for i := range out {
+			out[i] = constVal
+		}
 	}
 	src := t.Data()
-	out := make([]T, outShape.Size())
 	srcStrides := tensor.Strides(shape)
 	outStrides := tensor.Strides(outShape)
-
-	if mode == "reflect" {
-		// Reflect padding: mirror at boundaries
-		for i := 0; i < len(out); i++ {
-			srcIdx := 0
-			rem := i
-			for d := 0; d < ndim; d++ {
-				outCoord := rem / outStrides[d]
-				rem %= outStrides[d]
-				// Map output coord to source coord with reflect
-				srcCoord := outCoord - int(pads[d])
-				dim := shape[d]
-				// Reflect: if out of bounds, bounce back
-				if srcCoord < 0 {
-					srcCoord = -srcCoord
+	for i := 0; i < len(out); i++ {
+		rem := i
+		srcIdx := 0
+		valid := true
+		for d := 0; d < ndim; d++ {
+			outCoord := rem / outStrides[d]
+			rem %= outStrides[d]
+			m := &maps[d]
+			q := outCoord - m.padBegin
+			switch mode {
+			case "reflect":
+				if m.cropLen <= 0 {
+					valid = false
+					break
 				}
-				if srcCoord >= dim {
-					srcCoord = 2*(dim-1) - srcCoord
+				// reflect：不重复边界（-1 -> 1）；越界时在裁剪区间内反射。
+				if q < 0 {
+					q = -q
 				}
-				// Clamp for safety
-				if srcCoord < 0 {
-					srcCoord = 0
+				if q >= m.cropLen {
+					q = 2*(m.cropLen-1) - q
 				}
-				if srcCoord >= dim {
-					srcCoord = dim - 1
-				}
-				srcIdx += srcCoord * srcStrides[d]
-			}
-			out[i] = src[srcIdx]
-		}
-	} else if mode == "edge" {
-		// Edge padding: repeat boundary values
-		for i := 0; i < len(out); i++ {
-			srcIdx := 0
-			rem := i
-			for d := 0; d < ndim; d++ {
-				outCoord := rem / outStrides[d]
-				rem %= outStrides[d]
-				srcCoord := outCoord - int(pads[d])
-				if srcCoord < 0 {
-					srcCoord = 0
-				}
-				if srcCoord >= shape[d] {
-					srcCoord = shape[d] - 1
-				}
-				srcIdx += srcCoord * srcStrides[d]
-			}
-			out[i] = src[srcIdx]
-		}
-	} else {
-		// Constant padding: 最内次元は連続しているため行単位で copy する
-		if constVal != 0 {
-			for i := range out {
-				out[i] = constVal
-			}
-		}
-		if t.Len() > 0 {
-			rowLen := shape[ndim-1]
-			nRows := t.Len() / rowLen
-			coords := make([]int, ndim-1)
-			for r := 0; r < nRows; r++ {
-				outIdx := int(pads[ndim-1])
-				for d := 0; d < ndim-1; d++ {
-					outIdx += (coords[d] + int(pads[d])) * outStrides[d]
-				}
-				copy(out[outIdx:outIdx+rowLen], src[r*rowLen:(r+1)*rowLen])
-				for d := ndim - 2; d >= 0; d-- {
-					coords[d]++
-					if coords[d] < shape[d] {
-						break
+				for q < 0 || q >= m.cropLen {
+					if q < 0 {
+						q = -q
+					} else {
+						q = 2*(m.cropLen-1) - q
 					}
-					coords[d] = 0
+				}
+			case "edge":
+				if m.cropLen <= 0 {
+					valid = false
+					break
+				}
+				if q < 0 {
+					q = 0
+				} else if q >= m.cropLen {
+					q = m.cropLen - 1
+				}
+			default:
+				if q < 0 || q >= m.cropLen {
+					valid = false
+					break
 				}
 			}
+			if !valid {
+				break
+			}
+			srcCoord := m.cropAt + q
+			if srcCoord < 0 || srcCoord >= shape[d] {
+				valid = false
+				break
+			}
+			srcIdx += srcCoord * srcStrides[d]
+		}
+		if valid && len(src) > 0 {
+			out[i] = src[srcIdx]
+		} else if isConstant {
+			out[i] = constVal
 		}
 	}
 	return tensor.NewDense[T](outShape, out)

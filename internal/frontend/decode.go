@@ -16,7 +16,7 @@ func Build(model *onnxpb.ModelProto) (*Model, error) {
 	m := &Model{Graph: g}
 	for _, oi := range model.GetOpsetImport() {
 		m.Opsets = append(m.Opsets, OpsetImport{
-			Domain:  oi.GetDomain(),
+			Domain:  CanonicalDomain(oi.GetDomain()),
 			Version: oi.GetVersion(),
 		})
 	}
@@ -43,7 +43,7 @@ func convertGraph(pbGraph *onnxpb.GraphProto) *Graph {
 		node := &Node{
 			OpType:  pbn.GetOpType(),
 			Name:    pbn.GetName(),
-			Domain:  pbn.GetDomain(),
+			Domain:  CanonicalDomain(pbn.GetDomain()),
 			Inputs:  append([]string(nil), pbn.GetInput()...),
 			Outputs: append([]string(nil), pbn.GetOutput()...),
 			Attrs:   make(map[string]AttrValue),

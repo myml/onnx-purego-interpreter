@@ -40,6 +40,39 @@ jobs:
       - name: Test
         run: go test -v -timeout 0 ./...
 
+  # SIMD 构建（GOEXPERIMENT=simd）: 仅 amd64 的 archsimd 路径；默认构建与
+  # 非 amd64 平台仍走纯 Go fallback（上面的 test / cross-compile job 覆盖）。
+  # TestSIMD* 在无 AVX2+FMA 的 runner 上会 Skip；N150 是 AVX2+FMA(无 AVX-512)。
+  simd-test:
+    name: Test (ubuntu-latest, GOEXPERIMENT=simd)
+    runs-on: ubuntu-latest
+    env:
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Generate test data
+        run: |
+          pip install -r requirements.txt
+          python testdata/generate_test_models.py
+
+      - name: Test
+        run: go test -v -timeout 0 ./...
+
   cross-compile:
     name: Cross-compile (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ubuntu-latest
@@ -69,5 +102,38 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: go build ./...
+
+  # 带 GOEXPERIMENT=simd 的 cross-compile：amd64 目标验证 archsimd 文件可编译；
+  # linux/arm64 与 linux/386 验证实验开启时仍走纯 Go fallback。
+  cross-compile-simd:
+    name: Cross-compile SIMD (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: windows
+            goarch: amd64
+          - goos: darwin
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: linux
+            goarch: 386
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOEXPERIMENT: simd
           CGO_ENABLED: '0'
         run: go build ./...

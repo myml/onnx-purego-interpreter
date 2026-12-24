@@ -17,6 +17,19 @@ type sessionOptions struct {
 	noOptimize     bool
 	onlyPasses     map[string]bool // if non-nil, only these passes run
 	kernelConfig   *KernelConfig
+	randomSeed     uint64
+	randomSeedSet  bool
+}
+
+// WithRandomSeed 设置会话级随机种子，使同一 Session 的多次 Run 可复现。
+// 未设置时，每个 Session 使用独立的随机基种子，且每次 Run 会推进派生种子；
+// 模型节点自带的 seed 属性仍然优先于会话级派生种子。
+// （新增函数注释使用中文；函数和选项名保持英文。）
+func WithRandomSeed(seed uint64) SessionOption {
+	return func(opts *sessionOptions) {
+		opts.randomSeed = seed
+		opts.randomSeedSet = true
+	}
 }
 
 // WithObserver registers an observer from session construction onward.

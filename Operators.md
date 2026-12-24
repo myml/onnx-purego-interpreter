@@ -1,74 +1,83 @@
-# Operator Coverage
+# 算子覆盖
 
-Approximately 80% of ~200 ONNX standard operators implemented.<br>
-ONNX 標準オペレーター約 200 個中、約 80% を実装。
+本表共收录 **198** 个算子：纯 Go 已支持 **165** 个（约 83.3%；其中 `MatMulInteger` 为部分支持），未支持 **13** 个，暂不计划支持 **20** 个（合计未支持 33 个）。统计按本表逐行计数（截至 2026/12/24，包含本 fork 新增的 6 个随机算子与 `MatMulInteger`）。<br>
+本文档为中文版；算子名称与代码标识保持英文。
 
-## Legend / 凡例
+## 图例
 
-| Symbol / 記号 | Meaning / 意味 |
+| 符号 | 含义 |
 |---|---|
-| ✅ | Supported / 対応済み |
-| ❌ | Not supported / 未対応 |
-| **Go** | Implementation status / 実装状況 |
-| **Test** | Python ORT comparison test (`generate_test_models.py`) / Python ORT 比較テストの有無 |
-| **Types** | Supported data types / 対応データ型 |
+| ✅ | 已支持 |
+| ❌ | 未支持 |
+| **Go** | 实现状态 |
+| **Test** | Python ORT 对比测试（`generate_test_models.py`）的状态 |
+| **Types** | 支持的数据类型 |
 
-**Type abbreviations / 型の略記:** f32=float32, f64=float64, i32=int32, i64=int64, u8=uint8, i8=int8, bool=uint8 boolean
+**类型缩写：** f32=float32, f64=float64, i32=int32, i64=int64, u8=uint8, i8=int8, bool=uint8 boolean
+
+**未支持算子清单（共 33 个）：**
+
+- **未支持（13 个）**：GlobalLpPool、LpPool、MaxUnpool、CenterCropPad、Col2Im、Scatter、TensorScatter、ConvInteger、AffineGrid、ImageDecoder、BlackmanWindow、HammingWindow、HannWindow。
+- **暂不计划支持（20 个）**：见文末“暂不计划支持”表。
+
+> **关于 Test 列：** ✅ 表示存在 Python ORT 对比测试（`generate_test_models.py`），当前共 124 个。本次新增的 6 个随机算子与 `MatMulInteger` 暂未加入 ORT 逐元素对比：随机数实现不要求与 ORT 逐位一致，`MatMulInteger` 当前由 Go 单元测试覆盖；因此它们的 Test 列留空。
+
+> **opset / domain 说明：** Session 加载期执行严格 opset/domain 校验（`analysis.ValidateModelOpsets` + `analysis.DefaultOpsetPolicy`，实现见 `internal/analysis/opset.go` 及测试）：不支持的算子/域、缺失或冲突的 opset、明显的版本语义矛盾会在加载期报错；未覆盖的 opset 18 语义保留为 warning。默认不限制最大 opset（**不拒绝 >18 的模型**）；MeloTTS 加载 warnings=0。`ai.onnx` 域归一为默认域；`com.microsoft` 域的 `Attention` / `RotaryEmbedding` 已支持，同时保留默认域别名。
 
 ---
 
-## Arithmetic
+## 算术运算
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | Abs | ✅ | ✅ | f32 f64 i32 i64 | |
-| Add | ✅ | ✅ | f32 f64 i32 i64 | Broadcasting |
+| Add | ✅ | ✅ | f32 f64 i32 i64 | 支持广播 |
 | Ceil | ✅ | ✅ | f32 | |
-| Div | ✅ | ✅ | f32 f64 i32 i64 | Broadcasting |
-| Einsum | ✅ | ✅ | f32 | 1-input (transpose) / 2-input (contraction) |
+| Div | ✅ | ✅ | f32 f64 i32 i64 | 支持广播 |
+| Einsum | ✅ | ✅ | f32 | 1 输入（转置）/ 2 输入（收缩） |
 | Floor | ✅ | ✅ | f32 f64 i32 i64 | |
 | Max | ✅ | ✅ | f32 | |
 | Mean | ✅ | ✅ | f32 | |
 | Min | ✅ | ✅ | f32 | |
-| Mod | ✅ | ✅ | f32 f64 i32 i64 | fmod attr |
-| Mul | ✅ | ✅ | f32 f64 i32 i64 | Broadcasting |
+| Mod | ✅ | ✅ | f32 f64 i32 i64 | fmod 属性 |
+| Mul | ✅ | ✅ | f32 f64 i32 i64 | 支持广播 |
 | Neg | ✅ | ✅ | f32 f64 i32 i64 | |
-| Pow | ✅ | ✅ | f32 f64 i32 i64 | Broadcasting |
+| Pow | ✅ | ✅ | f32 f64 i32 i64 | 支持广播 |
 | Reciprocal | ✅ | ✅ | f32 f64 i32 i64 | |
-| Round | ✅ | ✅ | f32 | Banker's rounding |
+| Round | ✅ | ✅ | f32 | 银行家舍入 |
 | Sign | ✅ | ✅ | f32 | |
 | Sqrt | ✅ | ✅ | f32 f64 i32 i64 | |
-| Sub | ✅ | ✅ | f32 f64 i32 i64 | Broadcasting |
+| Sub | ✅ | ✅ | f32 f64 i32 i64 | 支持广播 |
 | Sum | ✅ | ✅ | f32 | |
 | BitShift | ✅ | | u8 | LEFT / RIGHT |
 | BitwiseAnd | ✅ | | u8 i32 | |
 | BitwiseNot | ✅ | | u8 i32 | |
 | BitwiseOr | ✅ | | u8 i32 | |
 | BitwiseXor | ✅ | | u8 i32 | |
-| Det | ✅ | | f32 | LU decomposition, batched / LU 分解、バッチ対応 |
-| EyeLike | ✅ | | f32 | k (diagonal offset / 対角オフセット) |
+| Det | ✅ | | f32 | LU 分解，支持批处理 |
+| EyeLike | ✅ | | f32 | k（对角线偏移） |
 
-## Linear Algebra
+## 线性代数
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | Gemm | ✅ | ✅ | f32 f64 i32 i64 | transA / transB / alpha / beta |
-| MatMul | ✅ | ✅ | f32 f64 i32 i64 | N-D batched, float32 specialized GEMM / float32 特化 GEMM |
+| MatMul | ✅ | ✅ | f32 f64 i32 i64 | 支持 N 维批量、float32 专用 GEMM |
 | Trilu | ✅ | ✅ | f32 f64 i32 i64 | upper / lower |
 
-## Activation
+## 激活函数
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Clip | ✅ | ✅ | f32 | min / max input (ReLU6 etc.) |
+| Clip | ✅ | ✅ | f32 | min / max 输入（ReLU6 等） |
 | Elu | ✅ | ✅ | f32 f64 | |
 | Gelu | ✅ | ✅ | f32 | opset 20 |
 | HardSigmoid | ✅ | ✅ | f32 f64 | |
 | HardSwish | ✅ | ✅ | f32 f64 | |
-| LeakyRelu | ✅ | ✅ | f32 f64 | alpha attr |
+| LeakyRelu | ✅ | ✅ | f32 f64 | alpha 属性 |
 | LogSoftmax | ✅ | ✅ | f32 | |
 | Mish | ✅ | ✅ | f32 | opset 18 |
-| PRelu | ✅ | ✅ | f32 | per-channel slope |
+| PRelu | ✅ | ✅ | f32 | 逐通道 slope |
 | Relu | ✅ | ✅ | f32 f64 | |
 | Selu | ✅ | ✅ | f32 | |
 | Sigmoid | ✅ | ✅ | f32 f64 | |
@@ -79,22 +88,21 @@ ONNX 標準オペレーター約 200 個中、約 80% を実装。
 | Celu | ✅ | | f32 | alpha |
 | Hardmax | ✅ | | f32 | axis |
 | Shrink | ✅ | | f32 | bias / lambd |
-| Swish | ✅ | | f32 f64 | SiLU (x·sigmoid(x)) |
-| ThresholdedRelu | ✅ | | f32 | alpha threshold / alpha 閾値 |
+| Swish | ✅ | | f32 f64 | SiLU（x·sigmoid(x)） |
+| ThresholdedRelu | ✅ | | f32 | alpha 阈值 |
 
-## Trigonometric / Transcendental
+## 三角 / 超越函数
 
-> **Note:** i32/i64 support for Cos, Sin, Exp, Log, Erf, Sqrt is a Go implementation extension beyond the ONNX spec. Values are converted to float64 internally and rounded back to the original integer type.<br>
-> **注:** Cos, Sin, Exp, Log, Erf, Sqrt 等の i32/i64 対応は ONNX 仕様外の Go 実装独自の拡張。内部で float64 に変換して計算し、元の整数型に丸めて返す。
+> **注：** Cos、Sin、Exp、Log、Erf、Sqrt 等算子的 i32/i64 支持是 ONNX 规范之外的 Go 实现扩展。这些值会在内部转换为 float64 计算，再舍入回原整数类型返回。
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | Acos | ✅ | ✅ | f32 | |
 | Asin | ✅ | ✅ | f32 | |
 | Atan | ✅ | ✅ | f32 | |
 | Cos | ✅ | ✅ | f32 f64 i32 i64 | |
 | Cosh | ✅ | ✅ | f32 | |
-| Erf | ✅ | ✅ | f32 f64 i32 i64 | Used in GELU / GELU 計算に使用 |
+| Erf | ✅ | ✅ | f32 f64 i32 i64 | 用于 GELU 计算 |
 | Exp | ✅ | ✅ | f32 f64 i32 i64 | |
 | Log | ✅ | ✅ | f32 f64 i32 i64 | |
 | Sin | ✅ | ✅ | f32 f64 i32 i64 | |
@@ -104,46 +112,46 @@ ONNX 標準オペレーター約 200 個中、約 80% を実装。
 | Asinh | ✅ | | f32 | |
 | Atanh | ✅ | | f32 | |
 
-## Convolution / Pooling
+## 卷积 / 池化
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | AveragePool | ✅ | ✅ | f32 f64 | count_include_pad |
-| Conv | ✅ | ✅ | f32 f64 | im2col+GEMM, depthwise specialized, auto_pad / depthwise 特化 |
-| ConvTranspose | ✅ | ✅ | f32 f64 | |
+| Conv | ✅ | ✅ | f32 f64 | im2col+GEMM，depthwise 特化，auto_pad |
+| ConvTranspose | ✅ | ✅ | f32 f64 | 支持 1-D（3-D 输入与权重，如 VITS 上采样）与 2-D（4-D 输入）；1-D 为本次新增，由 Go 单测覆盖，现有 ORT 对比用例为 2-D |
 | GlobalAveragePool | ✅ | ✅ | f32 f64 | |
 | GlobalMaxPool | ✅ | ✅ | f32 | |
-| MaxPool | ✅ | ✅ | f32 f64 | 2×2s2 / 3×3s2 fast path / 特化パス |
-| Upsample | ✅ | ✅ | f32 | opset ≤ 9, nearest mode |
+| MaxPool | ✅ | ✅ | f32 f64 | 2×2s2 / 3×3s2 快速路径 |
+| Upsample | ✅ | ✅ | f32 | opset ≤ 9，nearest 模式 |
 | GlobalLpPool | ❌ | | | |
 | LpPool | ❌ | | | |
 | MaxUnpool | ❌ | | | |
 
-## Normalization
+## 归一化
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| BatchNormalization | ✅ | ✅ | f32 f64 | Inference mode, Conv+BN fusion / 推論モード、Conv+BN 融合対応 |
-| Dropout | ✅ | ✅ | f32 f64 i32 i64 u8 | Passthrough at inference / 推論時パススルー |
-| GroupNormalization | ✅ | ✅ | f32 | num_groups / num_channels scale |
+| BatchNormalization | ✅ | ✅ | f32 f64 | 推理模式，支持 Conv+BN 融合 |
+| Dropout | ✅ | ✅ | f32 f64 i32 i64 u8 | 推理时直通 |
+| GroupNormalization | ✅ | ✅ | f32 | num_groups / num_channels 缩放 |
 | InstanceNormalization | ✅ | ✅ | f32 f64 | |
 | LayerNormalization | ✅ | ✅ | f32 | opset 17 |
 | LRN | ✅ | ✅ | f32 | |
-| RMSNormalization | ✅ | ✅ | f32 | SimplifiedLayerNormalization alias / エイリアス |
+| RMSNormalization | ✅ | ✅ | f32 | SimplifiedLayerNormalization 别名 |
 | LpNormalization | ✅ | | f32 | L1 / L2 |
 | MeanVarianceNormalization | ✅ | | f32 | axes |
 
-## Shape Operations
+## 形状操作
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Concat | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | Any axis / 任意軸 |
-| DepthToSpace | ✅ | ✅ | f32 | DCR / CRD mode |
+| Concat | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 支持任意轴 |
+| DepthToSpace | ✅ | ✅ | f32 | DCR / CRD 模式 |
 | Expand | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
-| Flatten | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | axis attr |
-| Reshape | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | zero-copy view, 0 / -1 |
+| Flatten | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | axis 属性 |
+| Reshape | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 零拷贝视图，支持 0 / -1 |
 | SpaceToDepth | ✅ | ✅ | f32 | |
-| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | attr / input both / 属性・入力の両方対応 |
+| Split | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 同时支持属性与输入两种形式 |
 | Squeeze | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | opset < 13 / ≥ 13 |
 | Tile | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
 | Transpose | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | |
@@ -152,44 +160,44 @@ ONNX 標準オペレーター約 200 個中、約 80% を実装。
 | CenterCropPad | ❌ | | | |
 | Col2Im | ❌ | | | |
 
-## Slicing / Indexing
+## 切片 / 索引
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Gather | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | idx: i64 i32, any axis / 任意軸 |
-| GatherElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | idx: i64 |
-| GatherND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | idx: i64 |
-| NonZero | ✅ | ✅ | f32 i64 u8 | output: i64 / 出力: i64 |
-| Pad | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | constant / reflect / edge |
-| ScatterElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | idx: i64 |
-| ScatterND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | idx: i64 |
-| Slice | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | Negative index / 負インデックス対応 |
+| Gather | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 i32，支持任意轴 |
+| GatherElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
+| GatherND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
+| NonZero | ✅ | ✅ | f32 i64 u8 | 输出：i64 |
+| Pad | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | constant / reflect / edge；支持负 pads（裁剪）及裁剪 + padding 组合；本次修复负 pads 下溢 panic，新增 1-D/2-D 回归单测（`internal/ops/pad_negative_test.go`） |
+| ScatterElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
+| ScatterND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
+| Slice | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 支持负索引 |
 | TopK | ✅ | ✅ | f32 | largest / smallest |
-| Unique | ✅ | | f32 | 4 outputs (values, indices, inverse, counts) / 4 出力 |
-| Scatter | ❌ | | | Legacy API (use ScatterND/ScatterElements) / 旧 API |
+| Unique | ✅ | | f32 | 4 个输出（values、indices、inverse、counts） |
+| Scatter | ❌ | | | 旧版 API（请使用 ScatterND / ScatterElements） |
 | TensorScatter | ❌ | | | |
 
-## Comparison / Logic
+## 比较 / 逻辑
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | And | ✅ | ✅ | bool(u8) | |
-| Equal | ✅ | ✅ | f32 i64 i32 u8 i8 | output: bool(u8) / 出力: bool(u8) |
-| Greater | ✅ | ✅ | f32 f64 i32 i64 u8 | output: bool(u8) |
-| GreaterOrEqual | ✅ | ✅ | f32 f64 i32 i64 u8 | output: bool(u8) |
-| Less | ✅ | ✅ | f32 f64 i32 i64 u8 | output: bool(u8) |
-| LessOrEqual | ✅ | ✅ | f32 f64 i32 i64 u8 | output: bool(u8) |
+| Equal | ✅ | ✅ | f32 i64 i32 u8 i8 | 输出：bool(u8) |
+| Greater | ✅ | ✅ | f32 f64 i32 i64 u8 | 输出：bool(u8) |
+| GreaterOrEqual | ✅ | ✅ | f32 f64 i32 i64 u8 | 输出：bool(u8) |
+| Less | ✅ | ✅ | f32 f64 i32 i64 u8 | 输出：bool(u8) |
+| LessOrEqual | ✅ | ✅ | f32 f64 i32 i64 u8 | 输出：bool(u8) |
 | Not | ✅ | ✅ | bool(u8) | |
 | Or | ✅ | ✅ | bool(u8) | |
 | Where | ✅ | ✅ | cond: u8 / data: f32 f64 i32 i64 u8 i8 | |
 | Xor | ✅ | | bool(u8) | |
 
-## Reduction
+## 归约
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| ArgMax | ✅ | ✅ | f32 f64 | output: i64 / 出力: i64 |
-| ArgMin | ✅ | ✅ | f32 f64 | output: i64 / 出力: i64 |
+| ArgMax | ✅ | ✅ | f32 f64 | 输出：i64 |
+| ArgMin | ✅ | ✅ | f32 f64 | 输出：i64 |
 | CumSum | ✅ | ✅ | f32 f64 i32 i64 | |
 | ReduceL1 | ✅ | ✅ | f32 | |
 | ReduceL2 | ✅ | ✅ | f32 | |
@@ -198,125 +206,135 @@ ONNX 標準オペレーター約 200 個中、約 80% を実装。
 | ReduceMin | ✅ | ✅ | f32 f64 i32 i64 | keepdims |
 | ReduceProd | ✅ | ✅ | f32 f64 i32 i64 | |
 | ReduceSum | ✅ | ✅ | f32 f64 i32 i64 | keepdims / noop |
-| ReduceSumSquare | ✅ | ✅ | f32 f64 | |
+| ReduceSumSquare | ✅ | ✅ | f32 | |
 | ReduceLogSum | ✅ | | f32 | |
 | ReduceLogSumExp | ✅ | | f32 | |
 
-## Data Generation / Type Conversion
+## 数据生成 / 类型转换
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Cast | ✅ | ✅ | f32↔f64↔i32↔i64↔u8↔i8 | 6-type mutual conversion / 6 型相互変換 |
-| CastLike | ✅ | ✅ | (same as Cast) | target tensor dtype |
-| Constant | ✅ | ✅ | f32 f64 i32 i64 | tensor / float / int attr |
+| Cast | ✅ | ✅ | f32 f64 i32 i64 i8 u8（bool 以 u8 表示） | 目标类型：FLOAT / DOUBLE / INT8 / INT32 / INT64 / BOOL；本次补齐 bool（u8）与 u8 源 → INT32 / INT64 / DOUBLE，以及 INT32 / DOUBLE 源 → BOOL；目标 INT8 暂不支持 f64 源，目标 UINT8 等类型尚未支持 |
+| CastLike | ✅ | ✅ | （与 Cast 相同） | 以目标张量的 dtype 为准 |
+| Constant | ✅ | ✅ | f32 f64 i32 i64 | tensor / float / int 属性 |
 | ConstantOfShape | ✅ | ✅ | f32 i32 i64 u8 bool | |
-| Identity | ✅ | ✅ | all types / 全型 | Eliminated by graph optimization / グラフ最適化で除去 |
-| OneHot | ✅ | ✅ | f32 i32 i64 | idx: i64 i32 f32 |
+| Identity | ✅ | ✅ | 全部类型 | 会被图优化消除 |
+| OneHot | ✅ | ✅ | f32 i32 i64 | 索引类型：i64 i32 f32 |
 | Range | ✅ | ✅ | f32 i32 i64 | |
-| Shape | ✅ | ✅ | all types / 全型 | output: i64 / 出力: i64 |
-| Size | ✅ | ✅ | all types / 全型 | output: i64 / 出力: i64 |
+| Shape | ✅ | ✅ | 全部类型 | 输出：i64 |
+| Size | ✅ | ✅ | 全部类型 | 输出：i64 |
 
-## Resize / Sampling
+## 随机数生成
 
-| Op | Go | Test | Types | Notes / 備考 |
+本 fork 新增以下 6 个随机算子（实现见 `internal/ops/random.go`，注册于 `internal/ops/opset.go`，单测见 `internal/ops/random_test.go`）。
+
+> **说明：** 随机算子不与 ONNX Runtime 做逐元素数值对比（随机数实现不要求与 ORT 逐位一致），因此下表的 Test 列留空。Go 单元测试校验输出形状、dtype、分布统计与固定 `seed` 可复现性；会话级随机种子行为由 `onnx/random_seed_test.go`、`onnx/random_session_test.go` 覆盖（`WithRandomSeed` 的会话行为见 README）。
+>
+> 随机算子的 `seed` 属性为 FLOAT；节点自带 `seed` 时优先于会话级派生种子。
+
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| GridSample | ✅ | ✅ | f32 | bilinear / nearest, align_corners |
-| Resize | ✅ | ✅ | f32 | nearest / linear, coord_transform |
+| RandomNormal | ✅ | | f32 f64 | `shape`、`mean`、`scale`、`dtype`、`seed` |
+| RandomNormalLike | ✅ | | f32 f64 | 输出形状跟随输入；`mean`、`scale`、`dtype`、`seed`；MeloTTS VITS 所需 |
+| RandomUniform | ✅ | | f32 f64 | `shape`、`low`、`high`、`dtype`、`seed` |
+| RandomUniformLike | ✅ | | f32 f64 | 输出形状跟随输入；`low`、`high`、`dtype`、`seed` |
+| Bernoulli | ✅ | | 输入 f32 f64 → 输出 f32 f64 i32 i64 u8 bool | 按概率生成 0/1；`dtype` 未指定时跟随输入类型；`seed` |
+| Multinomial | ✅ | | 输入 f32 f64（2-D）→ 输出 i32 i64 | `sample_size`、`dtype`、`seed`；输出形状 `[batch, sample_size]` |
+
+## 调整尺寸 / 采样
+
+| 算子 | Go | Test | 类型 | 备注 |
+|---|---|---|---|---|
+| GridSample | ✅ | ✅ | f32 | bilinear / nearest，align_corners |
+| Resize | ✅ | ✅ | f32 | nearest / linear，coord_transform |
 | AffineGrid | ❌ | | | |
 | ImageDecoder | ❌ | | | |
 
 ## RNN
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | GRU | ✅ | ✅ | f32 | forward / bidirectional |
 | LSTM | ✅ | ✅ | f32 | forward |
-| RNN | ✅ | ✅ | f32 | Tanh activation / Tanh 活性化 |
+| RNN | ✅ | ✅ | f32 | Tanh 激活 |
 
-## Control Flow
+## 控制流
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| If | ✅ | | — | Subgraph execution / サブグラフ実行対応 |
-| Loop | ✅ | ✅ | — | Iterative subgraph execution / 反復サブグラフ実行 |
-| Scan | ✅ | ✅ | — | Sequential subgraph execution / 逐次サブグラフ実行 |
+| If | ✅ | | — | 支持子图执行 |
+| Loop | ✅ | ✅ | — | 支持迭代子图执行 |
+| Scan | ✅ | ✅ | — | 支持顺序子图执行 |
 
-## Object Detection
+## 目标检测
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | NonMaxSuppression | ✅ | ✅ | f32 | center_point_box |
-| DeformConv | ✅ | | f32 | Bilinear interpolation, mask / バイリニア補間、mask 対応 |
+| DeformConv | ✅ | | f32 | 双线性插值，支持 mask |
 | MaxRoiPool | ✅ | | f32 | pooled_shape / spatial_scale |
-| RoiAlign | ✅ | | f32 | avg / max mode, bilinear |
+| RoiAlign | ✅ | | f32 | avg / max 模式，双线性 |
 
 ## Transformer
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Attention | ✅ | | f32 | com.microsoft, multi-head |
-| RotaryEmbedding | ✅ | | f32 | BxSxNxH, cos / sin cache / cos / sin キャッシュ |
+| Attention | ✅ | | f32 | com.microsoft 域（保留默认域别名），多头 |
+| RotaryEmbedding | ✅ | | f32 | com.microsoft 域（保留默认域别名）；BxSxNxH，cos / sin 缓存 |
 
-## Quantization
+## 量化
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| DequantizeLinear | ✅ | ✅ | in: u8 i8 f32 → out: f32 | per-axis |
-| QuantizeLinear | ✅ | ✅ | in: f32 → out: u8 | |
-| QLinearConv | ✅ | | u8→f32→u8 | dequant → conv → quant |
-| QLinearMatMul | ✅ | | u8→f32→u8 | dequant → matmul → quant |
-| DynamicQuantizeLinear | ✅ | | in: f32 → u8, f32, u8 | Auto min/max / min / max 自動計算 |
+| DequantizeLinear | ✅ | ✅ | 输入：u8 i8 f32 → 输出：f32 | 逐轴 |
+| QuantizeLinear | ✅ | ✅ | 输入：f32 → 输出：u8 | |
+| QLinearConv | ✅ | | u8→f32→u8 | 反量化 → 卷积 → 量化 |
+| QLinearMatMul | ✅ | | u8→f32→u8 | 反量化 → 矩阵乘 → 量化 |
+| DynamicQuantizeLinear | ✅ | | 输入：f32 → u8, f32, u8 | 自动计算 min / max |
 | ConvInteger | ❌ | | | |
-| MatMulInteger | ❌ | | | |
+| MatMulInteger | ✅ | | u8 i8 → i32 | **部分支持**：A 为 N-D、B 为 2-D，A/B 同为 u8 或同为 i8；零点（`a_zero_point` / `b_zero_point`）仅支持标量 u8/i8；N-D B 广播与逐通道零点尚未完整支持（待后续补齐）；已覆盖 SenseVoice INT8 所需形式 |
 
-## Inspection
+## 检查
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| IsInf | ✅ | ✅ | f32 f64 | output: bool(u8) / 出力: bool(u8) |
-| IsNaN | ✅ | ✅ | f32 f64 | output: bool(u8) / 出力: bool(u8) |
+| IsInf | ✅ | ✅ | f32 f64 | 输出：bool(u8) |
+| IsNaN | ✅ | ✅ | f32 f64 | 输出：bool(u8) |
 
-## Signal Processing
+## 信号处理
 
-| Op | Go | Test | Types | Notes / 備考 |
+| 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | DFT | ✅ | | f32 | onesided / inverse |
-| MelWeightMatrix | ✅ | | f32 | Hz-Mel filter bank / Hz-Mel フィルタバンク生成 |
+| MelWeightMatrix | ✅ | | f32 | Hz-Mel 滤波器组生成 |
 | STFT | ✅ | | f32 | onesided / window |
 | BlackmanWindow | ❌ | | | |
 | HammingWindow | ❌ | | | |
 | HannWindow | ❌ | | | |
 
-## Not Planned
+## 暂不计划支持
 
-Operators with low priority for an inference runtime.<br>
-推論ランタイムとして優先度が低いオペレーター。
+作为推理运行时优先级较低的算子。原列于此的 6 个随机算子（Bernoulli、Multinomial、RandomNormal、RandomNormalLike、RandomUniform、RandomUniformLike）已实现，已移至“随机数生成”一节。
 
-| Op | Go | Reason / 理由 |
+| 算子 | Go | 原因 |
 |---|---|---|
-| Bernoulli | ❌ | Random generation / 乱数生成 |
-| Multinomial | ❌ | Random generation / 乱数生成 |
-| RandomNormal | ❌ | Random generation / 乱数生成 |
-| RandomNormalLike | ❌ | Random generation / 乱数生成 |
-| RandomUniform | ❌ | Random generation / 乱数生成 |
-| RandomUniformLike | ❌ | Random generation / 乱数生成 |
-| ConcatFromSequence | ❌ | Sequence type / シーケンス型 |
-| Optional | ❌ | Optional type / Optional 型 |
-| OptionalGetElement | ❌ | Optional type / Optional 型 |
-| OptionalHasElement | ❌ | Optional type / Optional 型 |
-| ReverseSequence | ❌ | Sequence type / シーケンス型 |
-| SequenceAt | ❌ | Sequence type / シーケンス型 |
-| SequenceConstruct | ❌ | Sequence type / シーケンス型 |
-| SequenceEmpty | ❌ | Sequence type / シーケンス型 |
-| SequenceErase | ❌ | Sequence type / シーケンス型 |
-| SequenceInsert | ❌ | Sequence type / シーケンス型 |
-| SequenceLength | ❌ | Sequence type / シーケンス型 |
-| SequenceMap | ❌ | Sequence type / シーケンス型 |
-| SplitToSequence | ❌ | Sequence type / シーケンス型 |
-| NegativeLogLikelihoodLoss | ❌ | Loss function / 損失関数 |
-| SoftmaxCrossEntropyLoss | ❌ | Loss function / 損失関数 |
-| RegexFullMatch | ❌ | String / NLP / 文字列 / NLP |
-| StringConcat | ❌ | String / NLP / 文字列 / NLP |
-| StringNormalizer | ❌ | String / NLP / 文字列 / NLP |
-| StringSplit | ❌ | String / NLP / 文字列 / NLP |
-| TfIdfVectorizer | ❌ | String / NLP / 文字列 / NLP |
+| ConcatFromSequence | ❌ | 序列类型 |
+| Optional | ❌ | Optional 类型 |
+| OptionalGetElement | ❌ | Optional 类型 |
+| OptionalHasElement | ❌ | Optional 类型 |
+| ReverseSequence | ❌ | 序列类型 |
+| SequenceAt | ❌ | 序列类型 |
+| SequenceConstruct | ❌ | 序列类型 |
+| SequenceEmpty | ❌ | 序列类型 |
+| SequenceErase | ❌ | 序列类型 |
+| SequenceInsert | ❌ | 序列类型 |
+| SequenceLength | ❌ | 序列类型 |
+| SequenceMap | ❌ | 序列类型 |
+| SplitToSequence | ❌ | 序列类型 |
+| NegativeLogLikelihoodLoss | ❌ | 损失函数 |
+| SoftmaxCrossEntropyLoss | ❌ | 损失函数 |
+| RegexFullMatch | ❌ | 字符串 / NLP |
+| StringConcat | ❌ | 字符串 / NLP |
+| StringNormalizer | ❌ | 字符串 / NLP |
+| StringSplit | ❌ | 字符串 / NLP |
+| TfIdfVectorizer | ❌ | 字符串 / NLP |
