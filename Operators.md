@@ -168,7 +168,7 @@
 | GatherElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | GatherND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | NonZero | ✅ | ✅ | f32 i64 u8 | 输出：i64 |
-| Pad | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | constant / reflect / edge；支持负 pads（裁剪）及裁剪 + padding 组合；opset 18 `axes`（第 4 输入）已支持（旧版本忽略）；本次修复负 pads 下溢 panic，新增 1-D/2-D 回归单测（`internal/ops/pad_negative_test.go`） |
+| Pad | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | constant / reflect / edge；支持负 pads（裁剪）及裁剪 + padding 组合；opset 18 `axes`（第 4 输入）已支持（旧版本忽略）；`constant_value`（第 3 输入）支持 f32/f64/int32/int64/uint8/int8 并保持 dtype（int64 大值、float64 精度不丢），可与 opset 18 axes 组合；已修复负 pads 下溢 panic；测试 `internal/ops/pad_negative_test.go`、`internal/ops/pad_constant_test.go` |
 | ScatterElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | ScatterND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | Slice | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 支持负索引 |
@@ -216,7 +216,7 @@
 
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
-| Cast | ✅ | ✅ | f32 f64 i32 i64 i8 u8（bool 以 u8 表示） | 目标类型：FLOAT / DOUBLE / INT8 / INT32 / INT64 / BOOL / UINT8；补齐 bool（u8）与 u8 源 → INT32 / INT64 / DOUBLE、INT32 / DOUBLE 源 → BOOL；第三批新增 UINT8 目标、f64 → int8、bool 源归一化；f16 / bf16 / uint16 等仍待补齐 |
+| Cast | ✅ | ✅ | f32 f64 i32 i64 i8 u8（bool 以 u8 表示） | 目标类型：FLOAT / DOUBLE / INT8 / INT32 / INT64 / BOOL / UINT8；补齐 bool（u8）与 u8 源 → INT32 / INT64 / DOUBLE、INT32 / DOUBLE 源 → BOOL；第三批新增 UINT8 目标、f64 → int8、bool 源归一化；**整数→整数按 ONNX/ORT 截断回绕**（v13/v18/v19 均如此，`saturate` 不影响 int→int）；**float→INT8/UINT8 保留项目既有 `saturate` 夹取约定**（与 ORT 的 float→int 回绕不同；`saturate=0` 直接转换，作为已记录偏差写入 `docs/MODEL_SPECIALIZATIONS.zh-CN.md`；目标模型不受影响）；f16 / bf16 / uint16 等仍待补齐；测试 `internal/ops/cast_saturate_test.go`（`TestCastIntegerWrapsAndFloatSaturates`） |
 | CastLike | ✅ | ✅ | （与 Cast 相同） | 以目标张量的 dtype 为准 |
 | Constant | ✅ | ✅ | f32 f64 i32 i64 | tensor / float / int 属性 |
 | ConstantOfShape | ✅ | ✅ | f32 i32 i64 u8 bool | |
@@ -248,7 +248,7 @@
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | GridSample | ✅ | ✅ | f32 | bilinear / nearest，align_corners |
-| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、`exclude_outside=1`（v11+，v10 忽略；与 axes / antialias / keep_aspect_ratio_policy / coordinate modes 组合，数值对齐 ORT）、非 4D 可分离插值、v10/11/17/18 版本边界与未支持模式显式报错已支持；`tf_crop_and_resize` / `half_pixel_symmetric` / nearest tie 规则等仍待补齐（analysis 保留 warning） |
+| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、`exclude_outside=1`（v11+，v10 忽略）、`tf_crop_and_resize` + `roi`（v11+；v10 报错；roi 支持 f32/f64，输入 X 仍 f32；`extrapolation_value`；与 axes / keep_aspect_ratio_policy / antialias / exclude_outside 等组合，常规组合数值对齐 ORT；越界按 ONNX 参考，测试注释记录 ORT 对部分 extrapolation 组合有差异）、非 4D 可分离插值、v10/11/17/18 版本边界与未支持模式显式报错已支持；`half_pixel_symmetric` 仍未实现（显式报错 + analysis warning）、nearest tie 规则等仍待补齐 |
 | AffineGrid | ❌ | | | |
 | ImageDecoder | ❌ | | | |
 
@@ -294,7 +294,7 @@
 | QLinearMatMul | ✅ | | u8→f32→u8 | 反量化 → 矩阵乘 → 量化 |
 | DynamicQuantizeLinear | ✅ | | 输入：f32 → u8, f32, u8 | 自动计算 min / max |
 | ConvInteger | ❌ | | | |
-| MatMulInteger | ✅ | | u8 i8 → i32 | **部分支持**：A 为 N-D、B 为 2-D，A/B 同为 u8 或同为 i8；零点（`a_zero_point` / `b_zero_point`）仅支持标量 u8/i8；N-D B 广播与逐通道零点尚未完整支持（待后续补齐）；已覆盖 SenseVoice INT8 所需形式；快速路径：int32 累加、去掉逐元素减 bZP、4 行共享 B、4 路展开、按 4 行任务组并行（KernelConfig 尊重 `UseParallelOps` / `MaxThreads`） |
+| MatMulInteger | ✅ | | u8 i8 → i32 | **部分支持**：A 为 N-D、B 为 2-D，A/B 同为 u8 或同为 i8；零点（`a_zero_point` / `b_zero_point`）仅支持标量 u8/i8；N-D B 广播与逐通道零点尚未完整支持（待后续补齐）；已覆盖 SenseVoice INT8 所需形式；快速路径：int32 累加、去掉逐元素减 bZP、4 行共享 B、4 路展开、按 4 行任务组并行（KernelConfig 尊重 `UseParallelOps` / `MaxThreads`）；**uint8 AVX2 SIMD**（`GOEXPERIMENT=simd` + amd64；4 行×16 列、`Uint16x16.Mul` + 2×`Uint32x8` 累加、B panel 打包 + `sync.Pool` ≤4MB；`ctc_lo` 12.8MB 跳过；int8 signed 仍纯 Go）与**纯 Go 小 M 列切块**（默认构建也生效）已落地；测试 `matmul_integer_test.go`（含 SIMD/小 M/并行开关） |
 
 ## 检查
 

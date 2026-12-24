@@ -287,7 +287,7 @@ func TestResizeKeepAspectRatioPolicy(t *testing.T) {
 
 // TestResizeAntialiasOpset18 验证 antialias：linear/cubic 下采样与 ONNX 参考实现一致；
 // v17 忽略该属性（无 antialias）；nearest+antialias 明确报错；并覆盖 pytorch_half_pixel 与
-// 其他未实现选项的显式错误（exclude_outside 已由 TestResizeExcludeOutside 覆盖）。
+// 其他未实现/非法选项的显式错误（exclude_outside 与 tf_crop_and_resize 已由专门测试覆盖）。
 func TestResizeAntialiasOpset18(t *testing.T) {
 	x := func() *tensor.Dense[float32] {
 		return opset18FloatTensor(tensor.Shape{1, 1, 4, 4}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
@@ -405,7 +405,6 @@ func TestResizeAntialiasOpset18(t *testing.T) {
 			name  string
 			attrs map[string]ir.AttrValue
 		}{
-			{"tf_crop_and_resize", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("tf_crop_and_resize")}},
 			{"half_pixel_symmetric", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("half_pixel_symmetric")}},
 			{"invalid_coord_mode", map[string]ir.AttrValue{"mode": opset18String("linear"), "coordinate_transformation_mode": opset18String("bogus")}},
 			{"invalid_mode", map[string]ir.AttrValue{"mode": opset18String("bogus")}},
@@ -510,6 +509,160 @@ func TestResizeExcludeOutside(t *testing.T) {
 		}
 		if !reflect.DeepEqual(baseOut.Data(), attrOut.Data()) {
 			t.Fatalf("v10 should ignore exclude_outside: base=%v attr=%v", baseOut.Data(), attrOut.Data())
+		}
+	})
+}
+
+// resizeRunROI 以 (X, roi, scales, sizes) 布局调用 opResize（tf_crop_and_resize）。
+func resizeRunROI(t *testing.T, node *ir.Node, x *tensor.Dense[float32], sizes []int64, roi []float32) (*tensor.Dense[float32], error) {
+	t.Helper()
+	inputs := []tensor.Tensor{x, tensor.NewDense[float32](tensor.Shape{len(roi)}, roi), nil, nil}
+	if sizes != nil {
+		inputs[3] = tensor.NewDense[int64](tensor.Shape{len(sizes)}, sizes)
+	}
+	out, err := opResize(node, inputs)
+	if err != nil {
+		return nil, err
+	}
+	return out[0].(*tensor.Dense[float32]), nil
+}
+
+// TestResizeTFCropAndResize 验证 tf_crop_and_resize + roi：
+//   - 4D 常见场景（axes 子集/无 axes、linear/cubic/nearest、roi 映射、keep_aspect_ratio_policy）；
+//   - 越界坐标输出 extrapolation_value（对齐 ONNX 参考实现；ORT 对 extrapolation 组合有差异）；
+//   - 版本边界：tf_crop_and_resize 自 Resize-11 引入，v11 可用，v10 明确报错；
+//   - roi 缺失/长度不符/空 roi 显式报错，不静默回退。
+func TestResizeTFCropAndResize(t *testing.T) {
+	x4 := func() *tensor.Dense[float32] {
+		return opset18FloatTensor(tensor.Shape{1, 1, 4, 4}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+	}
+	axes := ir.AttrInts{Value: []int64{2, 3}}
+	tfAttrs := func(extra map[string]ir.AttrValue) map[string]ir.AttrValue {
+		attrs := map[string]ir.AttrValue{
+			"mode":                           opset18String("linear"),
+			"coordinate_transformation_mode": opset18String("tf_crop_and_resize"),
+		}
+		for k, v := range extra {
+			attrs[k] = v
+		}
+		return attrs
+	}
+
+	t.Run("linear_axes_roi", func(t *testing.T) {
+		node := opset18Node("Resize", 18, tfAttrs(map[string]ir.AttrValue{"axes": axes}), 1)
+		out, err := resizeRunROI(t, node, x4(), []int64{2, 2}, []float32{0.25, 0.25, 0.75, 0.75})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		if !out.Shape().Equal(tensor.Shape{1, 1, 2, 2}) {
+			t.Fatalf("shape = %v", out.Shape())
+		}
+		assertClose(t, "Resize tf_crop linear", out.Data(), []float32{4.75, 6.25, 10.75, 12.25}, 1e-5)
+	})
+
+	t.Run("cubic_axes_roi", func(t *testing.T) {
+		node := opset18Node("Resize", 18, tfAttrs(map[string]ir.AttrValue{"axes": axes, "mode": opset18String("cubic")}), 1)
+		out, err := resizeRunROI(t, node, x4(), []int64{2, 2}, []float32{0.25, 0.25, 0.75, 0.75})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		assertClose(t, "Resize tf_crop cubic", out.Data(), []float32{4.339844, 6.003906, 10.996094, 12.660156}, 1e-5)
+	})
+
+	t.Run("nearest_axes_roi", func(t *testing.T) {
+		node := opset18Node("Resize", 18, tfAttrs(map[string]ir.AttrValue{
+			"axes":         axes,
+			"mode":         opset18String("nearest"),
+			"nearest_mode": opset18String("floor"),
+		}), 1)
+		out, err := resizeRunROI(t, node, x4(), []int64{2, 2}, []float32{0.25, 0.25, 0.75, 0.75})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		assertClose(t, "Resize tf_crop nearest", out.Data(), []float32{1, 3, 9, 11}, 1e-6)
+	})
+
+	t.Run("keep_aspect_not_larger", func(t *testing.T) {
+		node := opset18Node("Resize", 18, tfAttrs(map[string]ir.AttrValue{
+			"axes":                     axes,
+			"keep_aspect_ratio_policy": opset18String("not_larger"),
+		}), 1)
+		out, err := resizeRunROI(t, node, x4(), []int64{3, 3}, []float32{0.25, 0.25, 0.75, 0.75})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		if !out.Shape().Equal(tensor.Shape{1, 1, 3, 3}) {
+			t.Fatalf("shape = %v, want [1 1 3 3]", out.Shape())
+		}
+		want := []float32{4.75, 5.5, 6.25, 7.75, 8.5, 9.25, 10.75, 11.5, 12.25}
+		assertClose(t, "Resize tf_crop keep not_larger", out.Data(), want, 1e-5)
+	})
+
+	t.Run("no_axes_full_roi_and_v11", func(t *testing.T) {
+		want := []float32{4.75, 6.25, 10.75, 12.25}
+		roi := []float32{0, 0, 0.25, 0.25, 1, 1, 0.75, 0.75}
+		for _, version := range []int64{11, 18} {
+			node := opset18Node("Resize", version, map[string]ir.AttrValue{
+				"mode":                           opset18String("linear"),
+				"coordinate_transformation_mode": opset18String("tf_crop_and_resize"),
+			}, 1)
+			// v11 的输入布局仍为 (X, roi, scales, sizes)；空 scales 由 nil 表示。
+			out, err := resizeRunROI(t, node, x4(), []int64{1, 1, 2, 2}, roi)
+			if err != nil {
+				t.Fatalf("v%d opResize: %v", version, err)
+			}
+			if !out.Shape().Equal(tensor.Shape{1, 1, 2, 2}) {
+				t.Fatalf("v%d shape = %v", version, out.Shape())
+			}
+			assertClose(t, "Resize tf_crop full roi", out.Data(), want, 1e-5)
+		}
+	})
+
+	t.Run("extrapolation_value", func(t *testing.T) {
+		node := opset18Node("Resize", 18, tfAttrs(map[string]ir.AttrValue{
+			"axes":                axes,
+			"extrapolation_value": ir.AttrFloat{Value: 7.5},
+		}), 1)
+		out, err := resizeRunROI(t, node, x4(), []int64{4, 2}, []float32{-0.25, 0.25, 1.25, 0.75})
+		if err != nil {
+			t.Fatalf("opResize: %v", err)
+		}
+		if !out.Shape().Equal(tensor.Shape{1, 1, 4, 2}) {
+			t.Fatalf("shape = %v, want [1 1 4 2]", out.Shape())
+		}
+		// 越界输出坐标（H=0 与 H=3）取 extrapolation_value；其余按 roi 坐标插值。
+		// 该期望与 ONNX ReferenceEvaluator 一致（ORT 在此组合下未应用 extrapolation）。
+		want := []float32{7.5, 7.5, 4.75, 6.25, 10.75, 12.25, 7.5, 7.5}
+		assertClose(t, "Resize tf_crop extrapolation", out.Data(), want, 1e-5)
+	})
+
+	t.Run("version_gate_v10_rejected", func(t *testing.T) {
+		node := opset18Node("Resize", 10, map[string]ir.AttrValue{
+			"mode":                           opset18String("linear"),
+			"coordinate_transformation_mode": opset18String("tf_crop_and_resize"),
+		}, 1)
+		if _, err := resizeRun(t, node, opset18FloatTensor(tensor.Shape{2, 2}, 1, 2, 4, 5), []float32{2, 2}, nil); err == nil {
+			t.Fatal("v10 tf_crop_and_resize: expected error")
+		}
+	})
+
+	t.Run("invalid_or_missing_roi", func(t *testing.T) {
+		node := opset18Node("Resize", 18, tfAttrs(map[string]ir.AttrValue{"axes": axes}), 1)
+		x := x4()
+		sizes := tensor.NewDense[int64](tensor.Shape{2}, []int64{2, 2})
+		// 缺失 roi（tf_crop 需要非空 roi）。
+		if _, err := opResize(node, []tensor.Tensor{x, nil, nil, sizes}); err == nil {
+			t.Fatal("missing roi: expected error")
+		}
+		// 空 roi。
+		emptyRoi := tensor.NewDense[float32](tensor.Shape{0}, nil)
+		if _, err := opResize(node, []tensor.Tensor{x, emptyRoi, nil, sizes}); err == nil {
+			t.Fatal("empty roi: expected error")
+		}
+		// roi 长度应为 2*len(axes)=4。
+		shortRoi := tensor.NewDense[float32](tensor.Shape{2}, []float32{0, 1})
+		if _, err := opResize(node, []tensor.Tensor{x, shortRoi, nil, sizes}); err == nil {
+			t.Fatal("short roi: expected error")
 		}
 	})
 }

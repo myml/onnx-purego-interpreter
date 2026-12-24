@@ -237,3 +237,111 @@ func TestMatMulIntegerConfigParallelToggle(t *testing.T) {
 		}
 	}
 }
+
+// TestMatMulIntegerSmallMTiledAndSIMD 覆盖小 M 列切块（纯 Go 回退）与 uint8 SIMD 路径
+// （GOEXPERIMENT=simd 构建时生效；默认构建自动回退到纯 Go，二者都必须与逐项参考逐位一致）。
+func TestMatMulIntegerSmallMTiledAndSIMD(t *testing.T) {
+	cases := []struct {
+		name    string
+		m, k, n int
+		aZP     uint8
+		bZP     uint8
+	}{
+		{"37x64x512-azp77-bzp121", 37, 64, 512, 77, 121}, // 小 M 列切块 / SIMD 4 行组
+		{"5x512x512-tail", 5, 512, 512, 0, 128},          // 4+1 行尾部
+		{"37x64x500-not16", 37, 64, 500, 255, 255},       // N 非 16 倍数：SIMD 跳过，纯 Go 列切块
+		{"64x32x512-full", 64, 32, 512, 200, 50},         // M 为 4 倍数、无尾部
+		{"37x64x512-azp0-bzp0", 37, 64, 512, 0, 0},       // 零点为 0
+		{"37x64x512-azp255-bzp255", 37, 64, 512, 255, 255},
+	}
+	for _, c := range cases {
+		t.Run("u8/"+c.name, func(t *testing.T) {
+			a := tensor.NewDense[uint8](tensor.Shape{c.m, c.k}, lcgU8(c.m*c.k, 0x3101))
+			b := tensor.NewDense[uint8](tensor.Shape{c.k, c.n}, lcgU8(c.k*c.n, 0x3202))
+			azp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{c.aZP})
+			bzp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{c.bZP})
+			want := refMatMulIntegerU8(a.Data(), b.Data(), c.m, c.k, c.n, int64(c.aZP), int64(c.bZP))
+			gotT, err := opMatMulInteger(nil, []tensor.Tensor{a, b, azp, bzp})
+			if err != nil {
+				t.Fatalf("opMatMulInteger: %v", err)
+			}
+			got := gotT[0].(*tensor.Dense[int32]).Data()
+			if len(got) != len(want) {
+				t.Fatalf("len = %d, want %d", len(got), len(want))
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("out[%d] = %d, want %d", i, got[i], want[i])
+				}
+			}
+		})
+		t.Run("i8/"+c.name, func(t *testing.T) {
+			// int8 不走 SIMD；验证小 M 列切块纯 Go 路径与参考一致。
+			a := tensor.NewDense[int8](tensor.Shape{c.m, c.k}, lcgI8(c.m*c.k, 0x3303))
+			b := tensor.NewDense[int8](tensor.Shape{c.k, c.n}, lcgI8(c.k*c.n, 0x3404))
+			azp := tensor.NewDense[int8](tensor.Shape{}, []int8{int8(c.aZP)})
+			bzp := tensor.NewDense[int8](tensor.Shape{}, []int8{int8(c.bZP)})
+			want := refMatMulIntegerI8(a.Data(), b.Data(), c.m, c.k, c.n, int64(int8(c.aZP)), int64(int8(c.bZP)))
+			gotT, err := opMatMulInteger(nil, []tensor.Tensor{a, b, azp, bzp})
+			if err != nil {
+				t.Fatalf("opMatMulInteger: %v", err)
+			}
+			got := gotT[0].(*tensor.Dense[int32]).Data()
+			if len(got) != len(want) {
+				t.Fatalf("len = %d, want %d", len(got), len(want))
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("out[%d] = %d, want %d", i, got[i], want[i])
+				}
+			}
+		})
+	}
+}
+
+// TestMatMulIntegerTiledSIMDConfigParallel 验证小 M 大形状在 KernelConfig 并行开/关下
+// （uint8：SIMD/纯 Go；int8：纯 Go 列切块）结果一致，并尊重 UseParallelOps=false。
+func TestMatMulIntegerTiledSIMDConfigParallel(t *testing.T) {
+	const m, k, n = 37, 64, 512
+	u8a := tensor.NewDense[uint8](tensor.Shape{m, k}, lcgU8(m*k, 0x4101))
+	u8b := tensor.NewDense[uint8](tensor.Shape{k, n}, lcgU8(k*n, 0x4202))
+	u8azp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{77})
+	u8bzp := tensor.NewDense[uint8](tensor.Shape{}, []uint8{121})
+	wantU8 := refMatMulIntegerU8(u8a.Data(), u8b.Data(), m, k, n, 77, 121)
+
+	i8a := tensor.NewDense[int8](tensor.Shape{m, k}, lcgI8(m*k, 0x4303))
+	i8b := tensor.NewDense[int8](tensor.Shape{k, n}, lcgI8(k*n, 0x4404))
+	i8azp := tensor.NewDense[int8](tensor.Shape{}, []int8{-77})
+	i8bzp := tensor.NewDense[int8](tensor.Shape{}, []int8{121})
+	wantI8 := refMatMulIntegerI8(i8a.Data(), i8b.Data(), m, k, n, -77, 121)
+
+	for _, parallel := range []bool{true, false} {
+		kc := DefaultKernelConfig()
+		kc.UseParallelOps = parallel
+		r := NewRegistry()
+		RegisterAll(r, kc)
+		fn := r.Lookup("MatMulInteger")
+		if fn == nil {
+			t.Fatal("MatMulInteger not registered")
+		}
+		for _, tc := range []struct {
+			name string
+			args []tensor.Tensor
+			want []int32
+		}{
+			{"u8", []tensor.Tensor{u8a, u8b, u8azp, u8bzp}, wantU8},
+			{"i8", []tensor.Tensor{i8a, i8b, i8azp, i8bzp}, wantI8},
+		} {
+			out, err := fn(nil, tc.args)
+			if err != nil {
+				t.Fatalf("parallel=%v %s: %v", parallel, tc.name, err)
+			}
+			gd := out[0].(*tensor.Dense[int32]).Data()
+			for i := range tc.want {
+				if gd[i] != tc.want[i] {
+					t.Fatalf("parallel=%v %s out[%d] = %d, want %d", parallel, tc.name, i, gd[i], tc.want[i])
+				}
+			}
+		}
+	}
+}

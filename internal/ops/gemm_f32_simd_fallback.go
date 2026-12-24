@@ -16,3 +16,11 @@ func gemmF32ParallelColsAuto(A, B, C []float32, M, N, K, maxWorkers int, kc *Ker
 func gemmF32WithBiasAuto(A, B, C []float32, M, N, K int, bias []float32, kc *KernelConfig) {
 	gemmF32WithBias(A, B, C, M, N, K, bias)
 }
+
+// conv1dF32FusedTapGemm 在默认/非 amd64 构建中不可用（调用方已用 SIMDEnabled 门控）。
+func conv1dF32FusedTapGemm(
+	xData, wData, biasData, outData []float32,
+	N, C, L, OC, K, dilation, padLeft, outL, maxWorkers int,
+) bool {
+	return false
+}

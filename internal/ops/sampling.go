@@ -86,9 +86,32 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	if node.OpsetVersion <= 0 || node.OpsetVersion >= 11 {
 		excludeOutside = node.GetAttrInt("exclude_outside", 0) != 0
 	}
+	// tf_crop_and_resize 自 Resize-11 引入；需要非空 roi 输入。
+	var roi []float64
+	if coordMode == "tf_crop_and_resize" {
+		if node.OpsetVersion > 0 && node.OpsetVersion < 11 {
+			return nil, fmt.Errorf("Resize: coordinate_transformation_mode=tf_crop_and_resize requires opset >= 11")
+		}
+		if len(inputs) > 1 && inputs[1] != nil {
+			switch rt := inputs[1].(type) {
+			case *tensor.Dense[float32]:
+				for _, v := range rt.Data() {
+					roi = append(roi, float64(v))
+				}
+			case *tensor.Dense[float64]:
+				roi = append(roi, rt.Data()...)
+			default:
+				return nil, fmt.Errorf("Resize: roi input must be float32/float64, got %T", inputs[1])
+			}
+		}
+		if len(roi) == 0 {
+			return nil, fmt.Errorf("Resize: coordinate_transformation_mode=tf_crop_and_resize requires a non-empty roi input")
+		}
+	}
+	extrapolationValue := float64(node.GetAttrFloat("extrapolation_value", 0))
 	switch coordMode {
-	case "asymmetric", "align_corners", "half_pixel", "pytorch_half_pixel":
-	case "tf_crop_and_resize", "half_pixel_symmetric":
+	case "asymmetric", "align_corners", "half_pixel", "pytorch_half_pixel", "tf_crop_and_resize":
+	case "half_pixel_symmetric":
 		return nil, fmt.Errorf("Resize: coordinate_transformation_mode=%q is not implemented", coordMode)
 	default:
 		return nil, fmt.Errorf("Resize: invalid coordinate_transformation_mode %q", coordMode)
@@ -161,7 +184,7 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 
 	switch dt := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		out, err := resizeDenseEx(dt, scales, sizes, axesAttr, axesProvided, keepPolicy, antialias, excludeOutside, mode, coordMode, nearestMode, cubicCoeffA)
+		out, err := resizeDenseEx(dt, scales, sizes, roi, extrapolationValue, axesAttr, axesProvided, keepPolicy, antialias, excludeOutside, mode, coordMode, nearestMode, cubicCoeffA)
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +197,7 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 // resizeDense 是保留给 Upsample（opset <= 9）与历史调用方的兼容入口：
 // 等价于无 axes、stretch、无 antialias 的 Resize。无效输入回退为恒等拷贝（旧行为）。
 func resizeDense[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes []int64, mode, coordMode, nearestMode string, cubicCoeffA float64) *tensor.Dense[T] {
-	out, err := resizeDenseEx(t, scales, sizes, nil, false, "stretch", false, false, mode, coordMode, nearestMode, cubicCoeffA)
+	out, err := resizeDenseEx(t, scales, sizes, nil, 0, nil, false, "stretch", false, false, mode, coordMode, nearestMode, cubicCoeffA)
 	if err != nil {
 		return t.Clone().(*tensor.Dense[T])
 	}
@@ -186,7 +209,7 @@ func resizeDense[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes [
 //   - keep_aspect_ratio_policy（仅 sizes 生效）：stretch / not_larger / not_smaller；
 //   - antialias（linear/cubic）：按 ONNX 参考实现的可分离滤波核缩放；
 //   - 4D NCHW 且 N/C 不变、无 antialias 时沿用既有快速路径；其余 rank/场景走通用 N-D 可分离插值。
-func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes []int64, axesAttr []int64, axesProvided bool, keepPolicy string, antialias, excludeOutside bool, mode, coordMode, nearestMode string, cubicCoeffA float64) (*tensor.Dense[T], error) {
+func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes []int64, roi []float64, extrapolationValue float64, axesAttr []int64, axesProvided bool, keepPolicy string, antialias, excludeOutside bool, mode, coordMode, nearestMode string, cubicCoeffA float64) (*tensor.Dense[T], error) {
 	if mode != "nearest" && mode != "linear" && mode != "cubic" {
 		return nil, fmt.Errorf("Resize: unsupported mode %q", mode)
 	}
@@ -220,6 +243,22 @@ func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes
 		}
 	}
 	expectedLen := len(axesList)
+	tfCrop := coordMode == "tf_crop_and_resize"
+	// ROI 按轴展开；未在 axes 中的轴默认 [0,1]（不裁剪），与 ONNX 参考实现一致。
+	roiStarts := make([]float64, ndim)
+	roiEnds := make([]float64, ndim)
+	for d := 0; d < ndim; d++ {
+		roiEnds[d] = 1
+	}
+	if tfCrop {
+		if len(roi) != 2*expectedLen {
+			return nil, fmt.Errorf("Resize: roi has %d elements, want 2*%d (2*len(axes) or 2*rank)", len(roi), expectedLen)
+		}
+		for i, ax := range axesList {
+			roiStarts[ax] = roi[i]
+			roiEnds[ax] = roi[expectedLen+i]
+		}
+	}
 	// axisScales[d] 是坐标变换/antialias 使用的重采样比例（非指定轴为 1）。
 	// 注意：keep_aspect_ratio_policy 下 outShape 可能经过四舍五入，而坐标变换仍使用
 	// 策略计算出的 scale（与 ONNX/ORT 行为一致），因此不能简单用 out/in 代替。
@@ -289,11 +328,22 @@ func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes
 	if t.Len() == 0 {
 		return nil, fmt.Errorf("Resize: cannot resize empty tensor %v to non-empty shape %v", shape, outShape)
 	}
-	changed := false
-	for d := range outShape {
-		if outShape[d] != shape[d] || math.Abs(axisScales[d]-1) > 1e-12 {
-			changed = true
-			break
+	roiIdentity := true
+	if tfCrop {
+		for d := 0; d < ndim; d++ {
+			if math.Abs(roiStarts[d]) > 1e-12 || math.Abs(roiEnds[d]-1) > 1e-12 {
+				roiIdentity = false
+				break
+			}
+		}
+	}
+	changed := tfCrop && !roiIdentity
+	if !changed {
+		for d := range outShape {
+			if outShape[d] != shape[d] || math.Abs(axisScales[d]-1) > 1e-12 {
+				changed = true
+				break
+			}
 		}
 	}
 	if !changed {
@@ -314,13 +364,13 @@ func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes
 		}
 	}
 	ncSame := ndim == 4 && outShape[0] == shape[0] && outShape[1] == shape[1]
-	canFast := ncSame && scaleMatchesOutIn && !excludeOutside
+	canFast := ncSame && scaleMatchesOutIn && !excludeOutside && !tfCrop
 	switch mode {
 	case "nearest":
 		if canFast {
 			return resizeNearestNCHW(t, outShape, coordMode, nearestMode), nil
 		}
-		return resizeNearestGeneric(t, outShape, coordMode, nearestMode, axisScales, excludeOutside), nil
+		return resizeNearestGeneric(t, outShape, coordMode, nearestMode, axisScales, excludeOutside, roiStarts, roiEnds, extrapolationValue), nil
 	case "linear":
 		if !antialias && canFast {
 			return resizeLinearNCHW(t, outShape, coordMode), nil
@@ -330,11 +380,11 @@ func resizeDenseEx[T tensor.Numeric](t *tensor.Dense[T], scales []float32, sizes
 			return resizeCubicNCHW(t, outShape, coordMode, cubicCoeffA), nil
 		}
 	}
-	return resizeGeneric(t, outShape, mode, coordMode, nearestMode, cubicCoeffA, antialias, excludeOutside, axisScales), nil
+	return resizeGeneric(t, outShape, mode, coordMode, nearestMode, cubicCoeffA, antialias, excludeOutside, axisScales, roiStarts, roiEnds, extrapolationValue), nil
 }
 
 // resizeNearestGeneric 处理非 4D（或 N/C 发生变化的 4D）nearest resize。
-func resizeNearestGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, coordMode, nearestMode string, axisScales []float64, excludeOutside bool) *tensor.Dense[T] {
+func resizeNearestGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, coordMode, nearestMode string, axisScales []float64, excludeOutside bool, roiStarts, roiEnds []float64, extrapolationValue float64) *tensor.Dense[T] {
 	shape := t.Shape()
 	ndim := shape.NDim()
 	src := t.Data()
@@ -345,10 +395,16 @@ func resizeNearestGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.
 		srcIdx := 0
 		rem := i
 		valid := true
+		extrapolated := false
 		for d := 0; d < ndim; d++ {
 			outCoord := rem / outStrides[d]
 			rem %= outStrides[d]
-			raw := resizeNearestIndexScale(outCoord, shape[d], outShape[d], axisScales[d], coordMode, nearestMode)
+			coord, extrap := resizeInputCoordScaleROI(outCoord, shape[d], outShape[d], axisScales[d], coordMode, roiStarts[d], roiEnds[d])
+			if extrap {
+				extrapolated = true
+				break
+			}
+			raw := resizeNearestIndexAtCoord(coord, nearestMode)
 			if excludeOutside && (raw < 0 || raw >= shape[d]) {
 				valid = false
 				break
@@ -356,7 +412,9 @@ func resizeNearestGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.
 			srcCoord := clampIndex(raw, shape[d])
 			srcIdx += srcCoord * srcStrides[d]
 		}
-		if valid {
+		if extrapolated {
+			out[i] = T(extrapolationValue)
+		} else if valid {
 			out[i] = src[srcIdx]
 		}
 	}
@@ -390,17 +448,21 @@ func finalizeResizeTap(rawIdx []int, w []float64, inSize int, excludeOutside boo
 
 // resizeTap 表示某一输出坐标在一个轴向上的采样下标与权重。
 type resizeTap struct {
-	idx []int
-	w   []float64
+	idx    []int
+	w      []float64
+	extrap bool
 }
 
 // resizeAxisTaps 计算单轴采样核。non-antialias 时与既有 4D 快速路径公式一致；
 // antialias 时按 ONNX 参考实现的 stretched-triangle/cubic 核计算（仅下采样拉伸滤波）。
-func resizeAxisTaps(outCoord, inSize, outSize int, scale float64, mode, coordMode, nearestMode string, cubicA float64, antialias, excludeOutside bool) resizeTap {
-	x := resizeInputCoordScale(outCoord, inSize, outSize, scale, coordMode)
+func resizeAxisTaps(outCoord, inSize, outSize int, scale float64, roiStart, roiEnd float64, mode, coordMode, nearestMode string, cubicA float64, antialias, excludeOutside bool) resizeTap {
+	x, extrap := resizeInputCoordScaleROI(outCoord, inSize, outSize, scale, coordMode, roiStart, roiEnd)
+	if extrap {
+		return resizeTap{extrap: true}
+	}
 	switch mode {
 	case "nearest":
-		raw := resizeNearestIndexScale(outCoord, inSize, outSize, scale, coordMode, nearestMode)
+		raw := resizeNearestIndexAtCoord(x, nearestMode)
 		if excludeOutside && (raw < 0 || raw >= inSize) {
 			return resizeTap{idx: []int{0}, w: []float64{0}}
 		}
@@ -508,7 +570,7 @@ func resizeAntialiasTaps(x float64, inSize, outSize int, axisScale float64, mode
 
 // resizeGeneric 按可分离方式对需要改变尺寸的轴依次插值（linear/cubic，含 antialias）。
 // 未改变尺寸的轴直接保留；非 4D 以及 N/C 变化/antialias 场景均走此路径。
-func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, mode, coordMode, nearestMode string, cubicA float64, antialias, excludeOutside bool, axisScales []float64) *tensor.Dense[T] {
+func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, mode, coordMode, nearestMode string, cubicA float64, antialias, excludeOutside bool, axisScales, roiStarts, roiEnds []float64, extrapolationValue float64) *tensor.Dense[T] {
 	shape := t.Shape()
 	ndim := shape.NDim()
 	curShape := shape.Clone()
@@ -521,9 +583,10 @@ func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, 
 	for ax := 0; ax < ndim; ax++ {
 		inSize := curShape[ax]
 		outSize := outShape[ax]
-		if outSize == inSize && math.Abs(axisScales[ax]-1) <= 1e-12 {
-			// 仅当尺寸与坐标 scale 都为 1 时才严格恒等；keep_aspect 舍入可能
-			// 出现 outSize==inSize 但 scale!=1 的情况，仍需插值。
+		roiIdentity := coordMode != "tf_crop_and_resize" || (math.Abs(roiStarts[ax]) <= 1e-12 && math.Abs(roiEnds[ax]-1) <= 1e-12)
+		if outSize == inSize && math.Abs(axisScales[ax]-1) <= 1e-12 && roiIdentity {
+			// 仅当尺寸与坐标 scale 都为 1 且 ROI 为默认 [0,1] 时才严格恒等；
+			// keep_aspect 舍入或 tf_crop ROI 裁剪时仍需插值。
 			continue
 		}
 		inner := 1
@@ -536,7 +599,7 @@ func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, 
 		}
 		taps := make([]resizeTap, outSize)
 		for oc := 0; oc < outSize; oc++ {
-			taps[oc] = resizeAxisTaps(oc, inSize, outSize, axisScales[ax], mode, coordMode, nearestMode, cubicA, antialias, excludeOutside)
+			taps[oc] = resizeAxisTaps(oc, inSize, outSize, axisScales[ax], roiStarts[ax], roiEnds[ax], mode, coordMode, nearestMode, cubicA, antialias, excludeOutside)
 		}
 		newData := make([]float64, outer*outSize*inner)
 		for o := 0; o < outer; o++ {
@@ -545,6 +608,13 @@ func resizeGeneric[T tensor.Numeric](t *tensor.Dense[T], outShape tensor.Shape, 
 			for oc := 0; oc < outSize; oc++ {
 				tap := taps[oc]
 				outBase := baseOut + oc*inner
+				if tap.extrap {
+					// tf_crop_and_resize：越出 [0, inSize-1] 的输出坐标直接取 extrapolation_value。
+					for k := 0; k < inner; k++ {
+						newData[outBase+k] = extrapolationValue
+					}
+					continue
+				}
 				for k := 0; k < inner; k++ {
 					sum := 0.0
 					for j, si := range tap.idx {
@@ -658,7 +728,10 @@ func resizeNearestIndex(outCoord, inSize, outSize int, coordMode, nearestMode st
 }
 
 func resizeNearestIndexScale(outCoord, inSize, outSize int, scale float64, coordMode, nearestMode string) int {
-	coord := resizeInputCoordScale(outCoord, inSize, outSize, scale, coordMode)
+	return resizeNearestIndexAtCoord(resizeInputCoordScale(outCoord, inSize, outSize, scale, coordMode), nearestMode)
+}
+
+func resizeNearestIndexAtCoord(coord float64, nearestMode string) int {
 	switch nearestMode {
 	case "floor":
 		return int(math.Floor(coord))
@@ -667,6 +740,27 @@ func resizeNearestIndexScale(outCoord, inSize, outSize int, scale float64, coord
 	default:
 		return int(math.Floor(coord + 0.5))
 	}
+}
+
+// resizeInputCoordScaleROI 计算输入坐标并返回是否越界（仅 tf_crop_and_resize 会越界）。
+// tf_crop_and_resize 的坐标公式与 roi 相关，且不使用 scale；越界由调用方输出 extrapolation_value。
+func resizeInputCoordScaleROI(outCoord, inSize, outSize int, scale float64, coordMode string, roiStart, roiEnd float64) (float64, bool) {
+	if outSize <= 0 {
+		return 0, false
+	}
+	if coordMode == "tf_crop_and_resize" {
+		var xOri float64
+		if outSize == 1 {
+			xOri = 0.5 * (roiStart + roiEnd) * float64(inSize-1)
+		} else {
+			xOri = float64(outCoord)*(roiEnd-roiStart)*float64(inSize-1)/float64(outSize-1) + roiStart*float64(inSize-1)
+		}
+		if xOri < 0 || xOri > float64(inSize-1) {
+			return xOri, true
+		}
+		return xOri, false
+	}
+	return resizeInputCoordScale(outCoord, inSize, outSize, scale, coordMode), false
 }
 
 // resizeInputCoord 使用 out/in 作为 scale（标准 sizes stretch 与旧快速路径的语义）。

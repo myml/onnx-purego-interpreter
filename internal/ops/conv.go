@@ -402,6 +402,12 @@ func conv1d[T tensor.Numeric](x, w *tensor.Dense[T], b *tensor.Dense[T], node *i
 	return tensor.NewDense[T](outShape, outData), nil
 }
 
+// conv1dFusedTapEnabled 控制 SIMD 构建下 stride=1、group=1 dense conv1d 是否
+// 使用“tap 融合”微内核：每个 C 输出块只 load/store 一次，在该块内按
+// (ic, k) 顺序累加所有 kernel tap（权重无需重排，直接按 [OC][C][K] 读取）。
+// 默认 true；关闭后回退到原有 im2col col + gemmF32 路径（测试/对照用）。
+var conv1dFusedTapEnabled = true
+
 // conv1dF32Fast 用 im2col + float32 GEMM 计算 1-D 卷积（输入 [N,C,L]，
 // 权重 [OC, IC/group, K]，输出 [N,OC,outL]）。支持 stride、dilation、
 // 正向/负向（裁剪）pad、group 与 bias；返回 false 表示不适用，由调用方
@@ -481,6 +487,24 @@ func conv1dF32Fast(
 		return true
 	}
 
+	// SIMD + tiled、stride=1、group=1 的 dense conv（TTS 的 237 个 dense
+	// Conv1d 全部满足）：只构造一次零 padding 输入 xp，不再构建 im2col col 或
+	// packed B 面板。分两种内核：
+	// tap 融合微内核（C 输出块只 load/store 一次，权重保持原始 [OC][C][K]
+	// 布局直接读取；4x16/4x8/1x16/1x8 覆盖所有列/行）；outL%8!=0 时在
+	// worker 私有 scratch 上把列数补齐到 8 的倍数，再复制前 outL 列。
+	// 关闭 conv1dFusedTapEnabled 则回退到下面的 col + gemmF32 既有路径。
+	// 非 SIMD 构建、UseSIMD=false、UseTiledGEMM=false、stride!=1、group!=1
+	// 均保持下面的 col + gemmF32 既有路径。
+	if conv1dFusedTapEnabled &&
+		kc != nil && kc.SIMDEnabled() && kc.TiledGEMMEnabled() &&
+		stride == 1 && group == 1 {
+		if conv1dF32FusedTapGemm(xData, wData, biasData, outData,
+			N, C, L, OC, K, dilation, padLeft, outL, maxWorkers) {
+			return true
+		}
+		return false
+	}
 	// 一般情况：每个 (n,g) 构建一次 [colSize, outL] 的 col 矩阵。
 	col := getFloat32Scratch(colSize * outL)
 	defer putFloat32Scratch(col)

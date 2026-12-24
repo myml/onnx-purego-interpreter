@@ -215,7 +215,8 @@ func opPad(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		return nil, fmt.Errorf("Pad: no input")
 	}
 	var padsData []int64
-	var constVal float32
+	var constVal float32 // opset<=10 的 value 属性（float）回退
+	var constAny any     // opset>=11 的 constant_value 输入（保持源类型/精度）
 	ndim := inputs[0].Shape().NDim()
 
 	// opset >= 11: pads from input[1]
@@ -273,17 +274,36 @@ func opPad(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 		padsData = normalizePads(padsData, ndim)
 	}
 
-	// constant value from input[2] (opset >= 11) or attribute (opset <= 10)
+	// constant value from input[2] (opset >= 11) or attribute (opset <= 10)。
+	// 保留 constant_value 的原始类型与精度（int64 大值不能先经过 float32）。
 	if len(inputs) > 2 && inputs[2] != nil {
 		switch cv := inputs[2].(type) {
 		case *tensor.Dense[float32]:
 			if cv.Len() > 0 {
-				constVal = cv.At(0)
+				constAny = cv.At(0)
 			}
 		case *tensor.Dense[float64]:
 			if cv.Len() > 0 {
-				constVal = float32(cv.At(0))
+				constAny = cv.At(0)
 			}
+		case *tensor.Dense[int32]:
+			if cv.Len() > 0 {
+				constAny = cv.At(0)
+			}
+		case *tensor.Dense[int64]:
+			if cv.Len() > 0 {
+				constAny = cv.At(0)
+			}
+		case *tensor.Dense[uint8]:
+			if cv.Len() > 0 {
+				constAny = cv.At(0)
+			}
+		case *tensor.Dense[int8]:
+			if cv.Len() > 0 {
+				constAny = cv.At(0)
+			}
+		default:
+			return nil, fmt.Errorf("Pad: unsupported constant_value type %T", inputs[2])
 		}
 	} else {
 		constVal = node.GetAttrFloat("value", 0)
@@ -293,19 +313,42 @@ func opPad(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 
 	switch dt := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		return []tensor.Tensor{padDenseWithMode(dt, padsData, constVal, mode)}, nil
+		return []tensor.Tensor{padDenseWithMode(dt, padsData, padConstAs[float32](constAny, float64(constVal)), mode)}, nil
 	case *tensor.Dense[float64]:
-		return []tensor.Tensor{padDenseWithMode(dt, padsData, float64(constVal), mode)}, nil
+		return []tensor.Tensor{padDenseWithMode(dt, padsData, padConstAs[float64](constAny, float64(constVal)), mode)}, nil
 	case *tensor.Dense[int32]:
-		return []tensor.Tensor{padDenseWithMode(dt, padsData, int32(constVal), mode)}, nil
+		return []tensor.Tensor{padDenseWithMode(dt, padsData, padConstAs[int32](constAny, float64(constVal)), mode)}, nil
 	case *tensor.Dense[int64]:
-		return []tensor.Tensor{padDenseWithMode(dt, padsData, int64(constVal), mode)}, nil
+		return []tensor.Tensor{padDenseWithMode(dt, padsData, padConstAs[int64](constAny, float64(constVal)), mode)}, nil
 	case *tensor.Dense[uint8]:
-		return []tensor.Tensor{padDenseWithMode(dt, padsData, uint8(constVal), mode)}, nil
+		return []tensor.Tensor{padDenseWithMode(dt, padsData, padConstAs[uint8](constAny, float64(constVal)), mode)}, nil
 	case *tensor.Dense[int8]:
-		return []tensor.Tensor{padDenseWithMode(dt, padsData, int8(constVal), mode)}, nil
+		return []tensor.Tensor{padDenseWithMode(dt, padsData, padConstAs[int8](constAny, float64(constVal)), mode)}, nil
 	default:
 		return nil, fmt.Errorf("Pad: unsupported type %T", inputs[0])
+	}
+}
+
+// padConstAs 把 constant_value 输入（或旧版 value 属性回退）转换为目标 dtype；
+// 支持 f32/f64/int32/int64/uint8/int8 并保持整型大值与浮点精度。
+func padConstAs[T tensor.Numeric](v any, fallback float64) T {
+	switch x := v.(type) {
+	case nil:
+		return T(fallback)
+	case float32:
+		return T(x)
+	case float64:
+		return T(x)
+	case int32:
+		return T(x)
+	case int64:
+		return T(x)
+	case uint8:
+		return T(x)
+	case int8:
+		return T(x)
+	default:
+		return T(fallback)
 	}
 }
 

@@ -177,12 +177,13 @@ func opPow(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 
 func opCast(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	to := int(node.GetAttrInt("to", 1))
-	// opset 19+: saturate attribute (default 1 = saturate/clamp)
+	// 既有行为：float32/float64 → int8/uint8 默认按 saturate 夹取（见 docs/MODEL_SPECIALIZATIONS.zh-CN.md）。
+	// 注意 ONNX/ORT 对整数→整数 Cast 采用截断回绕（saturate 属性只针对 float8）；
+	// 因此下面的 int32/int64/int8/uint8 目标分支始终直接转换，不夹取。
 	saturate := node.GetAttrInt("saturate", 1) != 0
 	src := inputs[0]
 	srcLen := src.Len()
 	shape := src.Shape().Clone()
-	_ = saturate // used in integer cast branches below
 
 	switch to {
 	case 1: // FLOAT

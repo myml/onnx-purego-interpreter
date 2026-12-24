@@ -214,6 +214,94 @@ VmHWM 3147–3150 MB（优化前）。总分配大头是 elementwise/cast 的小
 4. 内存：13.6 s 整段 3.15 GB（int8 模型 ~0.97 GB + 激活/中间量）；长音频分段 2.68 GB/13.6 s，
    42 s 分段 ~2.98 GB（优化前实测，未重测）；N150 未实测，绝对值随 CPU 慢 2–3×，内存量级相近。
 
+## F. ASR 第二批优化：uint8 AVX2 SIMD（GOEXPERIMENT=simd）与小 M 列切块（2026-12-24 18:52–19:05）
+
+> 说明：本机为 4 vCPU 容器（Zen5，支持 AVX2），`GOMEMLIMIT=3GiB`、串行独立进程；期间协作者
+> 的 TTS 编译/短测曾占用 CPU，下列“clean”数字取自无 TTS/编译进程时；同一配置多次运行仍有
+> ±5–10% 波动。**42 s / fp32 重任务未跑**；N150 未实测。
+
+### 改动
+
+1. **纯 Go 回退：小 M 列切块**（`internal/ops/matmul_integer.go`，默认构建也生效）
+   - 4 行共享 B / 单行内核增加列区间版本（`matmulIntegerRows4Cols` / `matmulIntegerRowCols`）；
+   - 当 4 行任务组数 `< workers*4` 且 N≥64 时，按列切 4 块（2 s：M=37 → 10 组 → 40 个任务，
+     消除 4 worker 上 3/3/2/2 组的约 20% 尾延迟）；大 M（13.6 s：M=231 → 58 组）仍整行任务。
+   - 结果与逐项参考逐位一致；新增小 M/尾部/非 16 倍数 N 测试。
+2. **uint8 AVX2 256-bit SIMD（可选构建）**（新 `internal/ops/matmul_integer_simd_amd64.go`，
+   `//go:build goexperiment.simd && amd64`；`matmul_integer_simd_fallback.go` 为默认/非 amd64
+   回退，返回 false 后走纯 Go）。**不改任何 fp32 gemm / TTS SIMD 文件**。
+   - 恒等式：`Σ(A-aZP)(B-bZP) = ΣA*B − bZP*ΣA − aZP*ΣB + K*aZP*bZP`（A、B 为原始 uint8）；
+     `A*B≤65025` 用 `Uint16x16.Mul` 精确表示，再宽化为 2×`Uint32x8` 累加（每 16 列 2 个
+     累加器），避免 int16 饱和/溢出；`ΣA`/`ΣB` 用同一遍 B 加载累加，修正逐元素完成。
+   - 4 行 × 16 列：一次 16 字节 B 加载服务 4 行；B 预打包为 `[panel16][k][16]` 连续布局
+     （面板 16 列，k 连续），用 `sync.Pool` 复用缓冲（正常层 ≤1 MB；`ctc_lo` B=12.8 MB
+     > 4 MB 上限，跳过打包，走纯 Go 4 行内核；中/小层如 qkv/w1/w2/token 全走 SIMD）。
+   - 小 M 同样按列块（4 块）补任务；不足 4 行的尾部仅用纯 Go `matmulIntegerRowCols` 算本列块。
+   - 仅 `uint8` 走 SIMD；`int8` MatMulInteger 仍走纯 Go（模型 int8 导出实际 A/B 均为 uint8）。
+   - 构建：`GOEXPERIMENT=simd CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ...`（N150 支持
+     AVX2；默认构建不启用，行为与纯 Go 相同）。
+3. **未采用：纯 Go 寄存器分块 + B 面板打包**（草稿 `4x4`/`4x8`/`8x4`，B 打包 `[panel][k][pb]`）
+   - 微基准实测比现有 4 行共享 B 内核**慢约 2–5×**（并行 10–13 vs 16–23 GMAC/s；Go 寄存器
+     溢出 + 打包开销），故放弃；8 行纯 Go 也未继续。SIMD 采用同类 B 面板思路并通过
+     `archsimd` 256-bit 获得主收益。
+
+### 结果（`TestPerfMetrics/int8`，clean，`GOMEMLIMIT=3GiB`）
+
+| 指标 | 优化前基线（phase 5） | 默认构建（纯 Go 回退） | **GOEXPERIMENT=simd 构建** |
+|---|---:|---:|---:|
+| load | 0.329 s | 0.333 s | **0.330 s** |
+| 2 s 首结果 / 稳态 | 0.636 / 0.617 s | 0.605 / 0.612 s | **0.354 / 0.364 s** |
+| 2 s RTF（首/稳态） | 0.318 / 0.308 | 0.302 / 0.306 | **0.177 / 0.182** |
+| 13.6 s 整段 | 3.578 s（RTF 0.263） | 3.437 s（RTF 0.253） | **1.911 s（RTF 0.140）** |
+| VmHWM after_load | 966,664 kB | 965,724 kB | 966,308 kB |
+| VmHWM after_2s | 1,400,820 kB | 1,403,468 kB | **1,399,388 kB** |
+| VmHWM after_13s | 3,224,976 kB | 3,225,020 kB | 3,227,404 kB（+2.4 MB≈0.07%，噪声） |
+| 文本 | `开饭时间` / 66 rune | 同左 | 同左（逐字一致） |
+
+- **SIMD 相对默认纯 Go**：2 s 约 **1.7×**、13.6 s 约 **1.8×**；相对 phase 5 基线 13.6 s
+  约 **1.87×**（本机 `asrprof` clean 复核：SIMD 2 s 0.337–0.383 s、13.6 s 1.724–1.903 s；
+  默认构建 2 s 0.60–0.65 s、13.6 s 3.4–3.9 s，受宿主机争用波动）。
+- **长音频分段（13.6 s，VAD 2 段，`TestLongAudioReal`，clean）**：
+  - 默认构建：**3.726 s（RTF 0.274）**，VmHWM 2,691,492 kB（2628.4 MB）；
+  - SIMD 构建：**2.073 s（RTF 0.152）**，VmHWM 2,745,532 kB（2681.2 MB）；
+  - 文本均逐字一致；与 phase 5（3.703 s / 2684.1 MB）相比，SIMD 内存同量级（±0.1–2% 噪声）。
+- **2 s 集成烟测（`开饭时间`）**：
+  - `cmd/voice-api`（asr-2s）：默认 PASS 0.95 s / VmHWM 1092.4 MB；SIMD PASS 0.69 s / 1096.3 MB；
+  - `cmd/wyoming-bridge`：默认 load 0.33 s + infer 0.60 s / 1091.4 MB；SIMD load 0.33 s +
+    infer 0.35 s / 1094.1 MB。
+- **内存**：SIMD 不增加峰值 RSS（2 s 甚至略低；13.6 s +2.4 MB≈0.07% 噪声；长音频分段与 phase 5
+  同量级）。`sync.Pool` 复用打包缓冲（≤1 MB）避免每层分配；2 s 单轮 TotalAlloc 默认 394.8 MB、
+  SIMD 395–399 MB（+≤4 MB）；13.6 s 默认 2563.5 MB、SIMD 2578–2582 MB（+0.6–0.7%，GC 节奏/池缓冲），
+  VmHWM 持平。
+- **测试**（两构建分别跑）：
+  - 默认：`go test ./stt/sensevoice -count=1` PASS（32.256 s）；`internal/ops` + `stt/vad` PASS；
+    `-race` 目标测试 PASS；`build ./...`、`vet`、`gofmt` 通过。
+  - SIMD：`GOEXPERIMENT=simd go test ./stt/sensevoice -count=1` PASS（12.783 s）；`internal/ops` +
+    `stt/vad` PASS；`-race` 目标测试 PASS；`build ./...`、`vet` 通过。
+  - 新增/补充测试：`matmul_integer_test.go` 的小 M/尾部/非 16 倍数 N/零点边界，以及
+    `UseParallelOps` 开关下 uint8（SIMD/纯 Go）与 int8（纯 Go 列切块）对照逐项参考；
+    SIMD 路径与参考逐位一致（含 aZP/bZP=0/77/121/255 等）。
+
+### 剩余瓶颈（SIMD 构建，13.6 s CPU profile，2 次合计 8.35 s CPU 样本 / 4.27 s 墙钟）
+
+1. `matmulIntegerSIMD4Uint8` 仍占 CPU 45.8% flat / 49.1% cum（~1.9 s CPU/次；~45 GMAC/s
+   有效并行吞吐，已接近纯 Go archsimd AVX2 256-bit 的每 k 指令/内存带宽）；后续可优化：
+   - `ctc_lo`（B=12.8 MB）目前跳过 SIMD，纯 Go 占 CPU ~12%（`matmulIntegerRows4Cols` 1.0 s/
+     2 次）；可做**按列块按需打包**（只打包任务所需 panel，池缓冲 12.8 MB→按块 ~0.25–0.5 MB）
+     而不增加 HWM；或提高打包上限到 12.8 MB（会 +12.8 MB 池内存，需权衡）。
+   - 尾部行（M%4；M=231→3 行）仍走纯 Go `matmulIntegerRowCols`（~4% CPU，且 ctc_lo 尾部
+     3 行是单线程长路径）；可加 1 行/2 行 SIMD 内核或 4 行尾填充 SIMD。
+2. `binaryOp` ~4.8% cum、`opDynamicQuantizeLinear` ~4.8%（`math.Round` + 分配）、runtime GC/scan
+   ~5%、softmax/exp/pad/transpose 等各 ≤3%；float32 attention GEMM 经协作者 SIMD 已降至
+   `microKernel4x16SIMD` 等约 3–5% CPU。进一步可减少 `binaryOp`/`Cast` 小张量分配（900 MB/
+   372 MB）以降 GC，但 CPU 收益有限。
+3. 默认构建（未 `GOEXPERIMENT=simd`）13.6 s 仍 ~3.4–3.9 s，MatMulInteger 4 行纯 Go 仍为主
+   热点；N150 若继续用默认二进制，只能获得小 M 列切块的少量 2 s 收益，**要用 int8 SIMD 必须
+   重建并部署 `GOEXPERIMENT=simd` 二进制**。
+4. int8（signed）SIMD 未实现（当前模型 A/B 为 uint8）；如后续有 int8 导出可复用同一恒等式
+   （+128 平移）扩展。
+5. 42 s 分段/整段、fp32 `TestPerfMetrics`/benchmark、N150 实测均未在本次执行。
+
 ## C. N150 约束与推算（未实测）
 
 N150（`speech-test`）：Intel N150 4 核 E-core、8 GiB 内存；现有 FunASR 服务 RSS ≈ 1.22 GB。
@@ -317,3 +405,28 @@ SENSEVOICE_LONG=1 GOMEMLIMIT=3GiB SENSEVOICE_LONG_MODEL=int8 \
   零点、N 非 8 倍数、3D A、并行阈值、`UseParallelOps` 开关）；`internal/ops/where_fast_test.go`
   （标量 x/y + cond 广播等 14 形态 × float32/int32，与通用 BroadcastIndex 参考逐元素对比）。
 - 本次未 commit；协作者的 `internal/ops` 其它 WIP 文件（conv/activation/gemm SIMD 等）未由本次修改。
+
+
+## ASR 第二批优化验证追加（2026-12-24 19:05）
+
+- 本机默认构建（纯 Go 回退）：`go test ./stt/sensevoice -count=1` PASS 32.256 s；`go test
+  ./internal/ops -count=1` PASS 0.398 s；`go test ./stt/vad -count=1` PASS 1.059 s；
+  `go test -race ./internal/ops -run 'TestMatMulInteger|TestWhere'` PASS 1.279 s；`go build ./...`、
+  `go vet ./internal/ops ./stt/sensevoice ./stt/vad`、`gofmt -l` 通过。
+- 本机 `GOEXPERIMENT=simd` 构建：`go test ./stt/sensevoice -count=1` PASS 12.783 s；`go test
+  ./internal/ops -count=1` PASS 0.928 s；`go test ./stt/vad -count=1` PASS 1.342 s；
+  `go test -race ./internal/ops -run 'TestMatMulInteger|TestWhere'` PASS 1.247 s；
+  `go build ./...`、`go vet ...` 通过（`gofmt -l` 空）。
+- `TestPerfMetrics/int8`（clean，GOMEMLIMIT=3GiB）：默认 2 s 0.605/0.612 s、13.6 s 3.437 s，
+  VmHWM 965724/1403468/3225020 kB；SIMD 2 s 0.354/0.364 s、13.6 s 1.911 s，VmHWM
+  966308/1399388/3227404 kB；文本 `开饭时间` / 66 rune 均一致。
+- `TestLongAudioReal`（13.6 s，int8，VAD 2 段，`SENSEVOICE_LONG_MAX_RSS_MB=3072`，clean）：
+  默认 3.726 s / VmHWM 2691492 kB；SIMD 2.073 s / VmHWM 2745532 kB；文本逐字一致；42 s 未重跑。
+- 2 s 烟测：`cmd/voice-api` 默认 PASS（0.95 s，1092.4 MB）/ SIMD PASS（0.69 s，1096.3 MB）；
+  `cmd/wyoming-bridge` 默认 infer 0.60 s（1091.4 MB）/ SIMD infer 0.35 s（1094.1 MB），文本均
+  `开饭时间`。
+- 说明：期间宿主机有协作者 TTS 编译/短测占用 CPU，同一配置多次运行有 ±5–10% 波动；以上 perf
+  数字取无 TTS/编译进程时。默认/`GOEXPERIMENT=simd` 两种构建的全量 `stt/sensevoice` 均 PASS
+  （含 TestFP32、TestInt8 全量、TestAutoSelection）；`TestInt8` 期望文本（`code` / zh ITN /
+  `开饭时间。`）无回归。N150 需用 `GOEXPERIMENT=simd` 重建 simd 二进制后复测；42 s/fp32 重任务
+  未跑；未 commit。

@@ -559,12 +559,12 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 			if version < resizeNewAttrsSince && hasAttr("axes", "antialias", "keep_aspect_ratio_policy") {
 				conflict(fmt.Sprintf("Resize opset %d has no axes/antialias/keep_aspect_ratio_policy attributes (added in opset 18)", version))
 			}
-			// 运行时已实现 axes/keep_aspect_ratio_policy/antialias/exclude_outside；
+			// 运行时已实现 axes/keep_aspect_ratio_policy/antialias/exclude_outside/tf_crop_and_resize；
 			// 仅对仍会返回显式运行时错误的组合给出可恢复 warning。
 			if hasAttr("antialias") && node.GetAttrInt("antialias", 0) != 0 && node.GetAttrString("mode", "nearest") == "nearest" {
 				unsupported("Resize antialias=1 with mode=nearest is rejected by the runtime (antialias applies only to linear/cubic)")
 			}
-			if cm := node.GetAttrString("coordinate_transformation_mode", ""); cm == "tf_crop_and_resize" || cm == "half_pixel_symmetric" {
+			if cm := node.GetAttrString("coordinate_transformation_mode", ""); cm == "half_pixel_symmetric" {
 				unsupported(fmt.Sprintf("Resize coordinate_transformation_mode=%q is not implemented (runtime returns an error)", cm))
 			}
 		}

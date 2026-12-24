@@ -127,25 +127,62 @@ func matmulIntegerDense[T ~uint8 | ~int8](a, b *tensor.Dense[T], aZP, bZP int64,
 	ad, bd := a.Data(), b.Data()
 	aZP32, bZP32 := int32(aZP), int32(bZP)
 
+	// SIMD（uint8，仅 GOEXPERIMENT=simd 构建；见 matmul_integer_simd_*.go）优先。
+	// 默认构建/非 uint8/大 B（如 ctc_lo 12.8MB，跳过打包）返回 false，走下面纯 Go 路径。
+	if matmulIntegerSIMUTry(any(a), any(b), out, m, k, n, aZP32, bZP32, workers) {
+		return []tensor.Tensor{tensor.NewDense[int32](outShape, out)}, nil
+	}
+
 	// 并行阈值：总 MAC 数；小矩阵/短音频（M 小）串行，避免 goroutine 开销。
 	const parallelMinWork = int64(1) << 20
 	work := int64(m) * int64(k) * int64(n)
-	if workers > 1 && m > 1 && work >= parallelMinWork {
-		// 以 4 行为一个任务组：组内共享 B 行加载（每 4 行只读一次 B），
-		// 比单行任务快约 2 倍；任务数 = ceil(m/4)（m=57 → 15 个任务，动态分配）。
-		// m<4 时退化为按行并行。
-		if m >= 4 {
-			groups := (m + 3) / 4
-			forEachIndexParallel(groups, workers, func(g int) {
-				r0 := g * 4
-				r1 := min(r0+4, m)
-				matmulIntegerRows4(out[r0*n:r1*n], ad[r0*k:r1*k], bd, r1-r0, k, n, aZP32, bZP32)
-			})
+	parallel := workers > 1 && m > 1 && work >= parallelMinWork
+	if m >= 4 {
+		groups := (m + 3) / 4
+		if parallel {
+			// 小 M 时按列切块以平衡 worker（如 2 s：M=37 → 10 个 4 行组，4 worker 会有
+			// ~20% 尾延迟；切成 4 列块 → 40 个任务）；大 M（13.6 s：M=231 → 58 组）
+			// 保持整行任务，避免任务调度开销。
+			blocks := 1
+			if groups < workers*4 && n >= 64 {
+				blocks = 4
+				if maxBlocks := n / 64; blocks > maxBlocks {
+					blocks = maxBlocks
+				}
+			}
+			if blocks == 1 {
+				forEachIndexParallel(groups, workers, func(g int) {
+					r0 := g * 4
+					r1 := min(r0+4, m)
+					matmulIntegerRows4(out[r0*n:r1*n], ad[r0*k:r1*k], bd, r1-r0, k, n, aZP32, bZP32)
+				})
+			} else {
+				blockCols := (n + blocks - 1) / blocks
+				actualBlocks := (n + blockCols - 1) / blockCols
+				tasks := groups * actualBlocks
+				forEachIndexParallel(tasks, workers, func(t int) {
+					g := t / actualBlocks
+					blk := t % actualBlocks
+					r0 := g * 4
+					r1 := min(r0+4, m)
+					j0 := blk * blockCols
+					j1 := min(j0+blockCols, n)
+					if r1-r0 == 4 {
+						matmulIntegerRows4Cols(out[r0*n:r1*n], ad[r0*k:r1*k], bd, r1-r0, k, n, j0, j1, aZP32, bZP32)
+					} else {
+						for r := r0; r < r1; r++ {
+							matmulIntegerRowCols(out[r*n:(r+1)*n], ad[r*k:(r+1)*k], bd, k, n, j0, j1, aZP32, bZP32)
+						}
+					}
+				})
+			}
 		} else {
-			forEachIndexParallel(m, workers, func(row int) {
-				matmulIntegerRow(out[row*n:(row+1)*n], ad[row*k:(row+1)*k], bd, k, n, aZP32, bZP32)
-			})
+			matmulIntegerRows4(out, ad, bd, m, k, n, aZP32, bZP32)
 		}
+	} else if parallel { // m 1..3：按行并行
+		forEachIndexParallel(m, workers, func(row int) {
+			matmulIntegerRow(out[row*n:(row+1)*n], ad[row*k:(row+1)*k], bd, k, n, aZP32, bZP32)
+		})
 	} else {
 		matmulIntegerRows4(out, ad, bd, m, k, n, aZP32, bZP32)
 	}
@@ -154,8 +191,14 @@ func matmulIntegerDense[T ~uint8 | ~int8](a, b *tensor.Dense[T], aZP, bZP int64,
 
 // matmulIntegerRows4 处理 m 行：每 4 行一组共享 B 行加载，行尾统一做 bZP 修正；
 // 不足 4 行的尾部走 matmulIntegerRow。每个输出元素仍按 k 顺序累加，与逐项参考
-// 实现/旧实现按模 2^32 完全一致。
+// 实现/旧实现按模 2^32 完全一致。等价于 matmulIntegerRows4Cols(..., 0, n)。
 func matmulIntegerRows4[T ~uint8 | ~int8](out []int32, a, bd []T, m, k, n int, aZP, bZP int32) {
+	matmulIntegerRows4Cols(out, a, bd, m, k, n, 0, n, aZP, bZP)
+}
+
+// matmulIntegerRows4Cols 是 4 行共享 B 内核的列区间版本：仅写输出列 [j0,j1)。
+// out 仍为 m 行完整 stride（n），a 为 m 行完整 stride（k）；用于小 M 列切块平衡任务。
+func matmulIntegerRows4Cols[T ~uint8 | ~int8](out []int32, a, bd []T, m, k, n, j0, j1 int, aZP, bZP int32) {
 	row := 0
 	for ; row+3 < m; row += 4 {
 		o0 := out[row*n : (row+1)*n : (row+1)*n]
@@ -181,8 +224,8 @@ func matmulIntegerRows4[T ~uint8 | ~int8](out []int32, a, bd []T, m, k, n int, a
 			s2 += v2
 			s3 += v3
 			br := bd[kk*n : kk*n+n : kk*n+n]
-			j := 0
-			for ; j+3 < n; j += 4 {
+			j := j0
+			for ; j+3 < j1; j += 4 {
 				bb0 := int32(br[j])
 				bb1 := int32(br[j+1])
 				bb2 := int32(br[j+2])
@@ -204,7 +247,7 @@ func matmulIntegerRows4[T ~uint8 | ~int8](out []int32, a, bd []T, m, k, n int, a
 				o2[j+3] += v2 * bb3
 				o3[j+3] += v3 * bb3
 			}
-			for ; j < n; j++ {
+			for ; j < j1; j++ {
 				bb := int32(br[j])
 				o0[j] += v0 * bb
 				o1[j] += v1 * bb
@@ -214,7 +257,7 @@ func matmulIntegerRows4[T ~uint8 | ~int8](out []int32, a, bd []T, m, k, n int, a
 		}
 		if bZP != 0 {
 			c0, c1, c2, c3 := bZP*s0, bZP*s1, bZP*s2, bZP*s3
-			for j := range o0 {
+			for j := j0; j < j1; j++ {
 				o0[j] -= c0
 				o1[j] -= c1
 				o2[j] -= c2
@@ -223,23 +266,31 @@ func matmulIntegerRows4[T ~uint8 | ~int8](out []int32, a, bd []T, m, k, n int, a
 		}
 	}
 	for ; row < m; row++ {
-		matmulIntegerRow(out[row*n:(row+1)*n], a[row*k:(row+1)*k], bd, k, n, aZP, bZP)
+		matmulIntegerRowCols(out[row*n:(row+1)*n], a[row*k:(row+1)*k], bd, k, n, j0, j1, aZP, bZP)
 	}
 }
 
-// matmulIntegerRow 计算一个输出行：outRow[j] = Σ_k (aRow[k]-aZP)*(bd[k*n+j]-bZP)。
+// matmulIntegerRow 计算一个输出行的全部列：outRow[j] = Σ_k (aRow[k]-aZP)*(bd[k*n+j]-bZP)。
 // 调用方保证 outRow 已清零且 len(outRow)==n、len(aRow)==k、len(bd)>=k*n。
 func matmulIntegerRow[T ~uint8 | ~int8](outRow []int32, aRow, bd []T, k, n int, aZP, bZP int32) {
-	var sumAV int32 // Σ(aRow[k]-aZP)，用于行尾统一减 bZP*sumAV
+	matmulIntegerRowCols(outRow, aRow, bd, k, n, 0, n, aZP, bZP)
+}
+
+// matmulIntegerRowCols 是单行内核的列区间版本：仅计算输出列 [j0,j1)。
+// outRow 为完整行（len n），调用方保证 [j0,j1) 已清零。
+func matmulIntegerRowCols[T ~uint8 | ~int8](outRow []int32, aRow, bd []T, k, n, j0, j1 int, aZP, bZP int32) {
+	out := outRow[j0:j1]
+	width := j1 - j0
+	var sumAV int32
 	for kk := 0; kk < k; kk++ {
 		av := int32(aRow[kk]) - aZP
 		if av == 0 {
 			continue
 		}
 		sumAV += av
-		bRow := bd[kk*n : kk*n+n : kk*n+n]
+		bRow := bd[kk*n+j0 : kk*n+j1]
 		j := 0
-		for ; j+7 < n; j += 8 {
+		for ; j+7 < width; j += 8 {
 			b0 := int32(bRow[j])
 			b1 := int32(bRow[j+1])
 			b2 := int32(bRow[j+2])
@@ -248,23 +299,23 @@ func matmulIntegerRow[T ~uint8 | ~int8](outRow []int32, aRow, bd []T, k, n int, 
 			b5 := int32(bRow[j+5])
 			b6 := int32(bRow[j+6])
 			b7 := int32(bRow[j+7])
-			outRow[j] += av * b0
-			outRow[j+1] += av * b1
-			outRow[j+2] += av * b2
-			outRow[j+3] += av * b3
-			outRow[j+4] += av * b4
-			outRow[j+5] += av * b5
-			outRow[j+6] += av * b6
-			outRow[j+7] += av * b7
+			out[j] += av * b0
+			out[j+1] += av * b1
+			out[j+2] += av * b2
+			out[j+3] += av * b3
+			out[j+4] += av * b4
+			out[j+5] += av * b5
+			out[j+6] += av * b6
+			out[j+7] += av * b7
 		}
-		for ; j < n; j++ {
-			outRow[j] += av * int32(bRow[j])
+		for ; j < width; j++ {
+			out[j] += av * int32(bRow[j])
 		}
 	}
 	if bZP != 0 {
 		corr := bZP * sumAV
-		for j := range outRow {
-			outRow[j] -= corr
+		for j := range out {
+			out[j] -= corr
 		}
 	}
 }
