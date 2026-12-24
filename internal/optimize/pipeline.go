@@ -23,6 +23,7 @@ type PassResult struct {
 var pipeline = []passDef{
 	{name: "materialize_constants", run: materializeConstants},
 	{name: "fold_constants", run: foldConstants},
+	{name: "eliminate_noop_cast", run: eliminateNoopCast},
 	{name: "fuse_pad_conv", run: fusePadConv},
 	{name: "eliminate_dropout", run: eliminateDropout},
 	{name: "eliminate_identity", run: eliminateIdentity},

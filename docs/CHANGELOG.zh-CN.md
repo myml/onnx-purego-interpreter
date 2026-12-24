@@ -2,7 +2,30 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `0c3a097c…` N150 实测、最新二进制 `f6fe39b4…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（图优化已落地：本机 −8～10%，N150 v00 无明确收益；N150 v00 仍约 1.4x 实时，不要写已实时）与剩余低风险项（Cast 303/Concat 1、Pad/binary、INT8 需用户决定）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
+> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms，N150 v00 1.317s、仍约 1.3x 实时，不要写已实时；B 剩余可叠加 <3–5%，不做 INT8/汇编）、剩余非 same-shape binary（<1% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
+
+## 2026-12-24（第十二阶段收尾：B 方案低风险优化、N150 第十二阶段预览）
+
+### B 方案低风险优化（已落地；用户选 B，安全小优化、不做 INT8/汇编）
+
+- **同类型 Cast / 单输入 Concat 清理**：新增 `internal/optimize/noop_cast.go`（`eliminateNoopCast`），pipeline 在 `fold_constants` 后新增 `eliminate_noop_cast`；保守静态类型推断，仅删除源/目标类型相同且非图输出的 Cast、单输入 Concat；异类型、类型未知、图输出一律保留；测试 `internal/optimize/noop_cast_test.go`（int64 同型、bool 同型、float→int64 保留、未知类型保留、图输出保留、单输入 Concat）。TTS 静态扫描约 **303 个同类型 Cast、1 个单输入 Concat**；**实际删除数量未单独统计（不要写“删了 303 个”为实测）**。
+- **Pad 并行**：`internal/ops/slice_pad_tile.go` 的 `padDenseWithMode` 改为 `forEachRangeParallel(len(out), workers, ...)` 按输出区间并行；`padParallelMin=2048`；`activeActConfig.ParallelOpsWorkers()` 优先，否则 `GOMAXPROCS`；`UseParallelOps=false` 串行；constant/reflect/edge、负 pads、constant 非零预填充均覆盖；新增 `internal/ops/pad_parallel_test.go`（并行 vs 串行逐位一致、关并行回退；定向 `-race` 通过）。直接测 TTS 154 个 Pad：v00 串行 **18.22ms** → 并行 **9.68ms**；TTS ABBA v00 中位 **411.6→400.3ms**（约 **−2.7%**），短句持平。
+- **非 same-shape `binaryOp.func4` 未改**：实测 v00 仅 124 次/累计 2.59ms（约 0.6%），短句 248 次/1.79ms；降阈值收益 <0.5%，停止。**共享 bias 广播已在 `289a271`**（每行 low/high 合并，5x16 每 tile 10→5 次），本轮无新内核改动；5x16 Broadcast ~10% 主要是 A 权重广播，6x16 更慢已停。
+- **本轮最后本机（含折叠 + noop + Pad）**：v00 完整 **417.6ms**（采样 400/410/431；`tts-e2e` 424.5ms，仅 folding 438.6ms；harness 366–413ms）；短句 `。` **137.0ms**（采样 128.6–137.2）、`a。` **163.7ms**；默认构建 v00 **3.638–3.735s**、短句 1.098–1.107s、`a。` 1.198–1.249s；maxAbs v00 **3.69921e-6** / 短句 **7.74162e-8** / `a。` **7.31088e-8**，默认 maxAbs 8.769e-6 / 7.497e-8 / 6.729e-8；与优化前 Go **bit-identical**、与 ORT maxAbs 仍 **3.69921e-6**。**B 方案剩余可叠加空间估计 <3–5%；不做 INT8/汇编（用户选了 B）。** 旧 profile 仍标注为 TTS 第八阶段，本轮未重跑。
+
+### N150 第十二阶段最新预览（非生产，已结束）
+
+- 最新 SIMD SHA **`4eee82f6…5defed`**（同轮默认 `f024f404…12152f`，本轮未 N150 实测）；`GOMEMLIMIT=3GiB GOMAXPROCS=4`、11300/17860 + 独立 settings；现网 10300/7860、三服务、settings 未动；预览停止、端口关闭；生产 HTTP 200/服务 active；**未切生产**。结果：TTS `。` **0.424s**、v00 **1.317s**（1.022s 音频，**RTF≈1.29，仍约 1.3x 实时，不要写已实时**；上一版 1.432s，约 −8%）、流式 **1.446s**；ASR 2s **0.903s**（RTF 0.452）、13.6s **5.823s**（0.428）、42s **19.298s**（0.459），文本全匹配（42s 3× 逐字），FAILURES 0；峰值 RSS：TTS v00 后 1.971GB、流式后 2.405GB、13.6s 后 3.083GB、42s 后 **3.366GB**；无 OOM。**TTS 仍约 1.3x 实时；ASR 仍约实时（RTF≈0.43–0.46）但慢于 FunASR/sherpa；TTS no-go / ASR 当前建议 no-go 切生产维持；用户选 B（安全小优化、不做 INT8/汇编）。** **本机 B 方案收益与 N150 不同步，不要写 N150 因 B 方案显著变快；N150 v00 较上一版约 −8%。**
+- 与现网 Python 同模型对比：Python TTS `。` 0.179s、v00 0.696s（RTF≈0.68）；Go 最新 0.424/1.317s 仍慢于 Python；sherpa-onnx 2.0.4 C++ N150 4 线程 2s 0.144–0.154s、13.6s 0.889–0.970s，与 Go 一致，仍明显快于 Go；纯 Go 约束下不再重构 matmul 内核；详见 `stt/sensevoice/QA.md`。
+- 上一版 `f6fe39b4…`（阶段十一）预览历史：TTS `。` 0.435s / v00 1.432s / 流式 1.421s；ASR 0.931/6.131/20.273s；RSS 1.983/2.390/3.120/3.406GB；更早 `02f2df2c…`（阶段十）：TTS 0.455/1.411/1.477s；ASR 0.944/7.027/21.083s；RSS 1.998/2.380/3.118/3.404GB；阶段九 `1ef1d24b…`：TTS 0.461/1.444/1.505s；ASR 0.934/6.104/20.380s；RSS 1.996/2.389/3.121/3.404GB；阶段八 `511a91c9…`：TTS 0.472/1.540/1.622s；ASR 0.932/6.308/20.454s；RSS 1.987/2.401/3.118/3.402GB。**最新 `4eee82f6…` 未重复语料/混合/并发/变体测试；最新默认 `f024f404…` 未 N150 实测**。
+- ASR 五语种回归/混合/回滚准备仍基于更早 `511a91c9…`：7 个 WAV 3/7 相同、4/7 不同；混合与 `/root/n150-backup-phase8/` 六项 sha OK（旧 binary `717ba08b…e7c83`）、回滚命令 `n150-asr-regression.md` §4.2（未入库；未执行 systemctl）；**ASR 当前建议 no-go 切生产、TTS no-go 维持**（仅强需求去依赖时非关键小流量灰度、保留 FunASR 回滚；不整体切双 go）。
+
+- 旧阶段记录（第九/十阶段）中的“Pad 并行未合入/未验证”为当时状态；第十二阶段 B 方案已落地（见上），不再视为未合入。旧阶段数值保留为历史并标注。
+
+### 测试与文档（第十二阶段）
+
+- 本轮验证：默认全量 `go test ./...` exit 0（STT 默认约 **26.53s**）；`GOEXPERIMENT=simd` 全量 exit 0（STT 约 **9.25s**）；`go vet ./...`、`go build ./...`、`git diff --check` 通过；新增 `noop_cast_test.go`、`pad_parallel_test.go`；`tts-e2e` 与 ORT maxAbs 3.69921e-6 / bit-identical 已记录到 `tts/melotts/README.md` 与本 CHANGELOG。
+- 文档同步：`README.md`（B 方案、N150 第十二阶段、剩余项/INT8 未选、图分析链接、测试/QA/回滚引用）；`tts/melotts/README.md`；`docs/MODEL_SPECIALIZATIONS.zh-CN.md`；`cmd/wyoming-bridge/deploy/README.md`（§5.1 第十二阶段预览、上一版 f6fe/更早 02f2/1ef1/511a 历史、§6/§7/§8）；本 CHANGELOG。`docs/TTS_GRAPH_ANALYSIS.zh-CN.md` 报告内容未改，仅链接引用；未改源码/`stt/sensevoice` 文件/`Operators.md`；旧阶段数值保留为历史并标注；未 commit。
 
 ## 2026-12-24（第十一阶段收尾：TTS 图优化 ConstantOfShape/Exp、N150 第十一阶段预览、图分析归档/剩余项）
 

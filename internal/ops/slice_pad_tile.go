@@ -7,6 +7,11 @@ import (
 	"github.com/Kazuhito00/onnx-purego-interpreter/tensor"
 )
 
+// padParallelMin 是 Pad 输出元素数达到该阈值时启用并行填充的最小规模；
+// 并行度遵循 activeActConfig.ParallelOpsWorkers()（nil 时为 GOMAXPROCS）；
+// 输出元素区间互不重叠，结果逐位确定；小张量保持串行以避免 goroutine 开销。
+var padParallelMin = 2048
+
 // Slice
 func opSlice(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	data := inputs[0]
@@ -393,76 +398,84 @@ func padDenseWithMode[T tensor.Numeric](t *tensor.Dense[T], pads []int64, constV
 	}
 	out := make([]T, outShape.Size())
 	isConstant := mode != "reflect" && mode != "edge"
+	workers := 1
+	if len(out) >= padParallelMin {
+		workers = activeActConfig.ParallelOpsWorkers()
+	}
 	// 常数填充模式下先填常数；其它模式默认 0，有效位置再覆盖。
 	if isConstant && constVal != 0 {
-		for i := range out {
-			out[i] = constVal
-		}
+		forEachRangeParallel(len(out), workers, func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				out[i] = constVal
+			}
+		})
 	}
 	src := t.Data()
 	srcStrides := tensor.Strides(shape)
 	outStrides := tensor.Strides(outShape)
-	for i := 0; i < len(out); i++ {
-		rem := i
-		srcIdx := 0
-		valid := true
-		for d := 0; d < ndim; d++ {
-			outCoord := rem / outStrides[d]
-			rem %= outStrides[d]
-			m := &maps[d]
-			q := outCoord - m.padBegin
-			switch mode {
-			case "reflect":
-				if m.cropLen <= 0 {
-					valid = false
-					break
-				}
-				// reflect：不重复边界（-1 -> 1）；越界时在裁剪区间内反射。
-				if q < 0 {
-					q = -q
-				}
-				if q >= m.cropLen {
-					q = 2*(m.cropLen-1) - q
-				}
-				for q < 0 || q >= m.cropLen {
+	forEachRangeParallel(len(out), workers, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			rem := i
+			srcIdx := 0
+			valid := true
+			for d := 0; d < ndim; d++ {
+				outCoord := rem / outStrides[d]
+				rem %= outStrides[d]
+				m := &maps[d]
+				q := outCoord - m.padBegin
+				switch mode {
+				case "reflect":
+					if m.cropLen <= 0 {
+						valid = false
+						break
+					}
+					// reflect：不重复边界（-1 -> 1）；越界时在裁剪区间内反射。
 					if q < 0 {
 						q = -q
-					} else {
+					}
+					if q >= m.cropLen {
 						q = 2*(m.cropLen-1) - q
 					}
+					for q < 0 || q >= m.cropLen {
+						if q < 0 {
+							q = -q
+						} else {
+							q = 2*(m.cropLen-1) - q
+						}
+					}
+				case "edge":
+					if m.cropLen <= 0 {
+						valid = false
+						break
+					}
+					if q < 0 {
+						q = 0
+					} else if q >= m.cropLen {
+						q = m.cropLen - 1
+					}
+				default:
+					if q < 0 || q >= m.cropLen {
+						valid = false
+						break
+					}
 				}
-			case "edge":
-				if m.cropLen <= 0 {
+				if !valid {
+					break
+				}
+				srcCoord := m.cropAt + q
+				if srcCoord < 0 || srcCoord >= shape[d] {
 					valid = false
 					break
 				}
-				if q < 0 {
-					q = 0
-				} else if q >= m.cropLen {
-					q = m.cropLen - 1
-				}
-			default:
-				if q < 0 || q >= m.cropLen {
-					valid = false
-					break
-				}
+				srcIdx += srcCoord * srcStrides[d]
 			}
-			if !valid {
-				break
+			if valid && len(src) > 0 {
+				out[i] = src[srcIdx]
+			} else if isConstant {
+				out[i] = constVal
 			}
-			srcCoord := m.cropAt + q
-			if srcCoord < 0 || srcCoord >= shape[d] {
-				valid = false
-				break
-			}
-			srcIdx += srcCoord * srcStrides[d]
 		}
-		if valid && len(src) > 0 {
-			out[i] = src[srcIdx]
-		} else if isConstant {
-			out[i] = constVal
-		}
-	}
+	})
 	return tensor.NewDense[T](outShape, out)
 }
 
