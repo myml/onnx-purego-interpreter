@@ -491,6 +491,668 @@ func conv1dTap2x8F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
 	c1.StoreSlice(C[o1 : o1+8 : o1+8])
 }
 
+func conv1dTap5x16F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	o4 := o3 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c4 := archsimd.LoadFloat32x8Slice(C[o2 : o2+8 : o2+8])
+	c6 := archsimd.LoadFloat32x8Slice(C[o3 : o3+8 : o3+8])
+	c8 := archsimd.LoadFloat32x8Slice(C[o4 : o4+8 : o4+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o0+8 : o0+16 : o0+16])
+	c3 := archsimd.LoadFloat32x8Slice(C[o1+8 : o1+16 : o1+16])
+	c5 := archsimd.LoadFloat32x8Slice(C[o2+8 : o2+16 : o2+16])
+	c7 := archsimd.LoadFloat32x8Slice(C[o3+8 : o3+16 : o3+16])
+	c9 := archsimd.LoadFloat32x8Slice(C[o4+8 : o4+16 : o4+16])
+	w0 := i * Cdim * K
+	w1 := w0 + Cdim*K
+	w2 := w1 + Cdim*K
+	w3 := w2 + Cdim*K
+	w4 := w3 + Cdim*K
+	if K == 3 {
+		d := dilation
+		for ic := 0; ic < Cdim; ic++ {
+			xb := ic*xpLen + j
+			wb := ic * 3
+			{
+				bo := xb
+				b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+				b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wb+0])
+				c0 = a0.MulAdd(b0, c0)
+				c1 = a0.MulAdd(b1, c1)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wb+0])
+				c2 = a1.MulAdd(b0, c2)
+				c3 = a1.MulAdd(b1, c3)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wb+0])
+				c4 = a2.MulAdd(b0, c4)
+				c5 = a2.MulAdd(b1, c5)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wb+0])
+				c6 = a3.MulAdd(b0, c6)
+				c7 = a3.MulAdd(b1, c7)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wb+0])
+				c8 = a4.MulAdd(b0, c8)
+				c9 = a4.MulAdd(b1, c9)
+			}
+			{
+				bo := xb + d
+				b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+				b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wb+1])
+				c0 = a0.MulAdd(b0, c0)
+				c1 = a0.MulAdd(b1, c1)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wb+1])
+				c2 = a1.MulAdd(b0, c2)
+				c3 = a1.MulAdd(b1, c3)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wb+1])
+				c4 = a2.MulAdd(b0, c4)
+				c5 = a2.MulAdd(b1, c5)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wb+1])
+				c6 = a3.MulAdd(b0, c6)
+				c7 = a3.MulAdd(b1, c7)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wb+1])
+				c8 = a4.MulAdd(b0, c8)
+				c9 = a4.MulAdd(b1, c9)
+			}
+			{
+				bo := xb + 2*d
+				b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+				b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wb+2])
+				c0 = a0.MulAdd(b0, c0)
+				c1 = a0.MulAdd(b1, c1)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wb+2])
+				c2 = a1.MulAdd(b0, c2)
+				c3 = a1.MulAdd(b1, c3)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wb+2])
+				c4 = a2.MulAdd(b0, c4)
+				c5 = a2.MulAdd(b1, c5)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wb+2])
+				c6 = a3.MulAdd(b0, c6)
+				c7 = a3.MulAdd(b1, c7)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wb+2])
+				c8 = a4.MulAdd(b0, c8)
+				c9 = a4.MulAdd(b1, c9)
+			}
+		}
+	} else {
+		d := dilation
+		for ic := 0; ic < Cdim; ic++ {
+			xBase := ic*xpLen + j
+			wBase := ic * K
+			k := 0
+			for ; k+2 < K; k += 3 {
+				{
+					bo := xBase
+					b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+					b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+					a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k+0])
+					c0 = a0.MulAdd(b0, c0)
+					c1 = a0.MulAdd(b1, c1)
+					a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k+0])
+					c2 = a1.MulAdd(b0, c2)
+					c3 = a1.MulAdd(b1, c3)
+					a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k+0])
+					c4 = a2.MulAdd(b0, c4)
+					c5 = a2.MulAdd(b1, c5)
+					a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k+0])
+					c6 = a3.MulAdd(b0, c6)
+					c7 = a3.MulAdd(b1, c7)
+					a4 := archsimd.BroadcastFloat32x8(W[w4+wBase+k+0])
+					c8 = a4.MulAdd(b0, c8)
+					c9 = a4.MulAdd(b1, c9)
+				}
+				{
+					bo := xBase + d
+					b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+					b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+					a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k+1])
+					c0 = a0.MulAdd(b0, c0)
+					c1 = a0.MulAdd(b1, c1)
+					a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k+1])
+					c2 = a1.MulAdd(b0, c2)
+					c3 = a1.MulAdd(b1, c3)
+					a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k+1])
+					c4 = a2.MulAdd(b0, c4)
+					c5 = a2.MulAdd(b1, c5)
+					a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k+1])
+					c6 = a3.MulAdd(b0, c6)
+					c7 = a3.MulAdd(b1, c7)
+					a4 := archsimd.BroadcastFloat32x8(W[w4+wBase+k+1])
+					c8 = a4.MulAdd(b0, c8)
+					c9 = a4.MulAdd(b1, c9)
+				}
+				{
+					bo := xBase + 2*d
+					b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+					b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+					a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k+2])
+					c0 = a0.MulAdd(b0, c0)
+					c1 = a0.MulAdd(b1, c1)
+					a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k+2])
+					c2 = a1.MulAdd(b0, c2)
+					c3 = a1.MulAdd(b1, c3)
+					a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k+2])
+					c4 = a2.MulAdd(b0, c4)
+					c5 = a2.MulAdd(b1, c5)
+					a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k+2])
+					c6 = a3.MulAdd(b0, c6)
+					c7 = a3.MulAdd(b1, c7)
+					a4 := archsimd.BroadcastFloat32x8(W[w4+wBase+k+2])
+					c8 = a4.MulAdd(b0, c8)
+					c9 = a4.MulAdd(b1, c9)
+				}
+				xBase += 3 * dilation
+			}
+			for ; k < K; k++ {
+				b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+				b1 := archsimd.LoadFloat32x8Slice(X[xBase+8 : xBase+16 : xBase+16])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k])
+				c0 = a0.MulAdd(b0, c0)
+				c1 = a0.MulAdd(b1, c1)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k])
+				c2 = a1.MulAdd(b0, c2)
+				c3 = a1.MulAdd(b1, c3)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k])
+				c4 = a2.MulAdd(b0, c4)
+				c5 = a2.MulAdd(b1, c5)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k])
+				c6 = a3.MulAdd(b0, c6)
+				c7 = a3.MulAdd(b1, c7)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wBase+k])
+				c8 = a4.MulAdd(b0, c8)
+				c9 = a4.MulAdd(b1, c9)
+				xBase += dilation
+			}
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c2.StoreSlice(C[o1 : o1+8 : o1+8])
+	c4.StoreSlice(C[o2 : o2+8 : o2+8])
+	c6.StoreSlice(C[o3 : o3+8 : o3+8])
+	c8.StoreSlice(C[o4 : o4+8 : o4+8])
+	c1.StoreSlice(C[o0+8 : o0+16 : o0+16])
+	c3.StoreSlice(C[o1+8 : o1+16 : o1+16])
+	c5.StoreSlice(C[o2+8 : o2+16 : o2+16])
+	c7.StoreSlice(C[o3+8 : o3+16 : o3+16])
+	c9.StoreSlice(C[o4+8 : o4+16 : o4+16])
+}
+
+func conv1dTap5x8F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	o4 := o3 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o2 : o2+8 : o2+8])
+	c3 := archsimd.LoadFloat32x8Slice(C[o3 : o3+8 : o3+8])
+	c4 := archsimd.LoadFloat32x8Slice(C[o4 : o4+8 : o4+8])
+	w0 := i * Cdim * K
+	w1 := w0 + Cdim*K
+	w2 := w1 + Cdim*K
+	w3 := w2 + Cdim*K
+	w4 := w3 + Cdim*K
+	if K == 3 {
+		d := dilation
+		for ic := 0; ic < Cdim; ic++ {
+			xb := ic*xpLen + j
+			wb := ic * 3
+			{
+				bo := xb
+				b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wb+0])
+				c0 = a0.MulAdd(b0, c0)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wb+0])
+				c1 = a1.MulAdd(b0, c1)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wb+0])
+				c2 = a2.MulAdd(b0, c2)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wb+0])
+				c3 = a3.MulAdd(b0, c3)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wb+0])
+				c4 = a4.MulAdd(b0, c4)
+			}
+			{
+				bo := xb + d
+				b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wb+1])
+				c0 = a0.MulAdd(b0, c0)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wb+1])
+				c1 = a1.MulAdd(b0, c1)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wb+1])
+				c2 = a2.MulAdd(b0, c2)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wb+1])
+				c3 = a3.MulAdd(b0, c3)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wb+1])
+				c4 = a4.MulAdd(b0, c4)
+			}
+			{
+				bo := xb + 2*d
+				b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wb+2])
+				c0 = a0.MulAdd(b0, c0)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wb+2])
+				c1 = a1.MulAdd(b0, c1)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wb+2])
+				c2 = a2.MulAdd(b0, c2)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wb+2])
+				c3 = a3.MulAdd(b0, c3)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wb+2])
+				c4 = a4.MulAdd(b0, c4)
+			}
+		}
+	} else {
+		for ic := 0; ic < Cdim; ic++ {
+			xBase := ic*xpLen + j
+			wBase := ic * K
+			for k := 0; k < K; k++ {
+				b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+				a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k])
+				c0 = a0.MulAdd(b0, c0)
+				a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k])
+				c1 = a1.MulAdd(b0, c1)
+				a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k])
+				c2 = a2.MulAdd(b0, c2)
+				a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k])
+				c3 = a3.MulAdd(b0, c3)
+				a4 := archsimd.BroadcastFloat32x8(W[w4+wBase+k])
+				c4 = a4.MulAdd(b0, c4)
+				xBase += dilation
+			}
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c1.StoreSlice(C[o1 : o1+8 : o1+8])
+	c2.StoreSlice(C[o2 : o2+8 : o2+8])
+	c3.StoreSlice(C[o3 : o3+8 : o3+8])
+	c4.StoreSlice(C[o4 : o4+8 : o4+8])
+}
+
+func conv1dTap5x4F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	o4 := o3 + N
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	c1 := archsimd.LoadFloat32x4Slice(C[o1 : o1+4 : o1+4])
+	c2 := archsimd.LoadFloat32x4Slice(C[o2 : o2+4 : o2+4])
+	c3 := archsimd.LoadFloat32x4Slice(C[o3 : o3+4 : o3+4])
+	c4 := archsimd.LoadFloat32x4Slice(C[o4 : o4+4 : o4+4])
+	w0 := i * Cdim * K
+	w1 := w0 + Cdim*K
+	w2 := w1 + Cdim*K
+	w3 := w2 + Cdim*K
+	w4 := w3 + Cdim*K
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		wBase := ic * K
+		for k := 0; k < K; k++ {
+			b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+			a0 := archsimd.BroadcastFloat32x4(W[w0+wBase+k])
+			c0 = a0.MulAdd(b0, c0)
+			a1 := archsimd.BroadcastFloat32x4(W[w1+wBase+k])
+			c1 = a1.MulAdd(b0, c1)
+			a2 := archsimd.BroadcastFloat32x4(W[w2+wBase+k])
+			c2 = a2.MulAdd(b0, c2)
+			a3 := archsimd.BroadcastFloat32x4(W[w3+wBase+k])
+			c3 = a3.MulAdd(b0, c3)
+			a4 := archsimd.BroadcastFloat32x4(W[w4+wBase+k])
+			c4 = a4.MulAdd(b0, c4)
+			xBase += dilation
+		}
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+	c1.StoreSlice(C[o1 : o1+4 : o1+4])
+	c2.StoreSlice(C[o2 : o2+4 : o2+4])
+	c3.StoreSlice(C[o3 : o3+4 : o3+4])
+	c4.StoreSlice(C[o4 : o4+4 : o4+4])
+}
+
+func conv1dK1Tap5x16F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	o4 := o3 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c4 := archsimd.LoadFloat32x8Slice(C[o2 : o2+8 : o2+8])
+	c6 := archsimd.LoadFloat32x8Slice(C[o3 : o3+8 : o3+8])
+	c8 := archsimd.LoadFloat32x8Slice(C[o4 : o4+8 : o4+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o0+8 : o0+16 : o0+16])
+	c3 := archsimd.LoadFloat32x8Slice(C[o1+8 : o1+16 : o1+16])
+	c5 := archsimd.LoadFloat32x8Slice(C[o2+8 : o2+16 : o2+16])
+	c7 := archsimd.LoadFloat32x8Slice(C[o3+8 : o3+16 : o3+16])
+	c9 := archsimd.LoadFloat32x8Slice(C[o4+8 : o4+16 : o4+16])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	w2 := w1 + Cdim
+	w3 := w2 + Cdim
+	w4 := w3 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+16 : xBase+16])
+		b1 := archsimd.LoadFloat32x8Slice(X[xBase+8 : xBase+16 : xBase+16])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		c1 = a0.MulAdd(b1, c1)
+		a1 := archsimd.BroadcastFloat32x8(W[w1+ic])
+		c2 = a1.MulAdd(b0, c2)
+		c3 = a1.MulAdd(b1, c3)
+		a2 := archsimd.BroadcastFloat32x8(W[w2+ic])
+		c4 = a2.MulAdd(b0, c4)
+		c5 = a2.MulAdd(b1, c5)
+		a3 := archsimd.BroadcastFloat32x8(W[w3+ic])
+		c6 = a3.MulAdd(b0, c6)
+		c7 = a3.MulAdd(b1, c7)
+		a4 := archsimd.BroadcastFloat32x8(W[w4+ic])
+		c8 = a4.MulAdd(b0, c8)
+		c9 = a4.MulAdd(b1, c9)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c2.StoreSlice(C[o1 : o1+8 : o1+8])
+	c4.StoreSlice(C[o2 : o2+8 : o2+8])
+	c6.StoreSlice(C[o3 : o3+8 : o3+8])
+	c8.StoreSlice(C[o4 : o4+8 : o4+8])
+	c1.StoreSlice(C[o0+8 : o0+16 : o0+16])
+	c3.StoreSlice(C[o1+8 : o1+16 : o1+16])
+	c5.StoreSlice(C[o2+8 : o2+16 : o2+16])
+	c7.StoreSlice(C[o3+8 : o3+16 : o3+16])
+	c9.StoreSlice(C[o4+8 : o4+16 : o4+16])
+}
+
+func conv1dK1Tap5x8F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	o4 := o3 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o2 : o2+8 : o2+8])
+	c3 := archsimd.LoadFloat32x8Slice(C[o3 : o3+8 : o3+8])
+	c4 := archsimd.LoadFloat32x8Slice(C[o4 : o4+8 : o4+8])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	w2 := w1 + Cdim
+	w3 := w2 + Cdim
+	w4 := w3 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		a1 := archsimd.BroadcastFloat32x8(W[w1+ic])
+		c1 = a1.MulAdd(b0, c1)
+		a2 := archsimd.BroadcastFloat32x8(W[w2+ic])
+		c2 = a2.MulAdd(b0, c2)
+		a3 := archsimd.BroadcastFloat32x8(W[w3+ic])
+		c3 = a3.MulAdd(b0, c3)
+		a4 := archsimd.BroadcastFloat32x8(W[w4+ic])
+		c4 = a4.MulAdd(b0, c4)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c1.StoreSlice(C[o1 : o1+8 : o1+8])
+	c2.StoreSlice(C[o2 : o2+8 : o2+8])
+	c3.StoreSlice(C[o3 : o3+8 : o3+8])
+	c4.StoreSlice(C[o4 : o4+8 : o4+8])
+}
+
+func conv1dK1Tap5x4F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	o4 := o3 + N
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	c1 := archsimd.LoadFloat32x4Slice(C[o1 : o1+4 : o1+4])
+	c2 := archsimd.LoadFloat32x4Slice(C[o2 : o2+4 : o2+4])
+	c3 := archsimd.LoadFloat32x4Slice(C[o3 : o3+4 : o3+4])
+	c4 := archsimd.LoadFloat32x4Slice(C[o4 : o4+4 : o4+4])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	w2 := w1 + Cdim
+	w3 := w2 + Cdim
+	w4 := w3 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+		a0 := archsimd.BroadcastFloat32x4(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		a1 := archsimd.BroadcastFloat32x4(W[w1+ic])
+		c1 = a1.MulAdd(b0, c1)
+		a2 := archsimd.BroadcastFloat32x4(W[w2+ic])
+		c2 = a2.MulAdd(b0, c2)
+		a3 := archsimd.BroadcastFloat32x4(W[w3+ic])
+		c3 = a3.MulAdd(b0, c3)
+		a4 := archsimd.BroadcastFloat32x4(W[w4+ic])
+		c4 = a4.MulAdd(b0, c4)
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+	c1.StoreSlice(C[o1 : o1+4 : o1+4])
+	c2.StoreSlice(C[o2 : o2+4 : o2+4])
+	c3.StoreSlice(C[o3 : o3+4 : o3+4])
+	c4.StoreSlice(C[o4 : o4+4 : o4+4])
+}
+
+func conv1dK1Tap4x16F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c4 := archsimd.LoadFloat32x8Slice(C[o2 : o2+8 : o2+8])
+	c6 := archsimd.LoadFloat32x8Slice(C[o3 : o3+8 : o3+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o0+8 : o0+16 : o0+16])
+	c3 := archsimd.LoadFloat32x8Slice(C[o1+8 : o1+16 : o1+16])
+	c5 := archsimd.LoadFloat32x8Slice(C[o2+8 : o2+16 : o2+16])
+	c7 := archsimd.LoadFloat32x8Slice(C[o3+8 : o3+16 : o3+16])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	w2 := w1 + Cdim
+	w3 := w2 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+16 : xBase+16])
+		b1 := archsimd.LoadFloat32x8Slice(X[xBase+8 : xBase+16 : xBase+16])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		c1 = a0.MulAdd(b1, c1)
+		a1 := archsimd.BroadcastFloat32x8(W[w1+ic])
+		c2 = a1.MulAdd(b0, c2)
+		c3 = a1.MulAdd(b1, c3)
+		a2 := archsimd.BroadcastFloat32x8(W[w2+ic])
+		c4 = a2.MulAdd(b0, c4)
+		c5 = a2.MulAdd(b1, c5)
+		a3 := archsimd.BroadcastFloat32x8(W[w3+ic])
+		c6 = a3.MulAdd(b0, c6)
+		c7 = a3.MulAdd(b1, c7)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c2.StoreSlice(C[o1 : o1+8 : o1+8])
+	c4.StoreSlice(C[o2 : o2+8 : o2+8])
+	c6.StoreSlice(C[o3 : o3+8 : o3+8])
+	c1.StoreSlice(C[o0+8 : o0+16 : o0+16])
+	c3.StoreSlice(C[o1+8 : o1+16 : o1+16])
+	c5.StoreSlice(C[o2+8 : o2+16 : o2+16])
+	c7.StoreSlice(C[o3+8 : o3+16 : o3+16])
+}
+
+func conv1dK1Tap4x8F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o2 : o2+8 : o2+8])
+	c3 := archsimd.LoadFloat32x8Slice(C[o3 : o3+8 : o3+8])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	w2 := w1 + Cdim
+	w3 := w2 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		a1 := archsimd.BroadcastFloat32x8(W[w1+ic])
+		c1 = a1.MulAdd(b0, c1)
+		a2 := archsimd.BroadcastFloat32x8(W[w2+ic])
+		c2 = a2.MulAdd(b0, c2)
+		a3 := archsimd.BroadcastFloat32x8(W[w3+ic])
+		c3 = a3.MulAdd(b0, c3)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c1.StoreSlice(C[o1 : o1+8 : o1+8])
+	c2.StoreSlice(C[o2 : o2+8 : o2+8])
+	c3.StoreSlice(C[o3 : o3+8 : o3+8])
+}
+
+func conv1dK1Tap4x4F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	o2 := o1 + N
+	o3 := o2 + N
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	c1 := archsimd.LoadFloat32x4Slice(C[o1 : o1+4 : o1+4])
+	c2 := archsimd.LoadFloat32x4Slice(C[o2 : o2+4 : o2+4])
+	c3 := archsimd.LoadFloat32x4Slice(C[o3 : o3+4 : o3+4])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	w2 := w1 + Cdim
+	w3 := w2 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+		a0 := archsimd.BroadcastFloat32x4(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		a1 := archsimd.BroadcastFloat32x4(W[w1+ic])
+		c1 = a1.MulAdd(b0, c1)
+		a2 := archsimd.BroadcastFloat32x4(W[w2+ic])
+		c2 = a2.MulAdd(b0, c2)
+		a3 := archsimd.BroadcastFloat32x4(W[w3+ic])
+		c3 = a3.MulAdd(b0, c3)
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+	c1.StoreSlice(C[o1 : o1+4 : o1+4])
+	c2.StoreSlice(C[o2 : o2+4 : o2+4])
+	c3.StoreSlice(C[o3 : o3+4 : o3+4])
+}
+
+func conv1dK1Tap2x16F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c2 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o0+8 : o0+16 : o0+16])
+	c3 := archsimd.LoadFloat32x8Slice(C[o1+8 : o1+16 : o1+16])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+16 : xBase+16])
+		b1 := archsimd.LoadFloat32x8Slice(X[xBase+8 : xBase+16 : xBase+16])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		c1 = a0.MulAdd(b1, c1)
+		a1 := archsimd.BroadcastFloat32x8(W[w1+ic])
+		c2 = a1.MulAdd(b0, c2)
+		c3 = a1.MulAdd(b1, c3)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c2.StoreSlice(C[o1 : o1+8 : o1+8])
+	c1.StoreSlice(C[o0+8 : o0+16 : o0+16])
+	c3.StoreSlice(C[o1+8 : o1+16 : o1+16])
+}
+
+func conv1dK1Tap2x8F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o1 : o1+8 : o1+8])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		a1 := archsimd.BroadcastFloat32x8(W[w1+ic])
+		c1 = a1.MulAdd(b0, c1)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c1.StoreSlice(C[o1 : o1+8 : o1+8])
+}
+
+func conv1dK1Tap2x4F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	o1 := o0 + N
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	c1 := archsimd.LoadFloat32x4Slice(C[o1 : o1+4 : o1+4])
+	w0 := i * Cdim
+	w1 := w0 + Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+		a0 := archsimd.BroadcastFloat32x4(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		a1 := archsimd.BroadcastFloat32x4(W[w1+ic])
+		c1 = a1.MulAdd(b0, c1)
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+	c1.StoreSlice(C[o1 : o1+4 : o1+4])
+}
+
+func conv1dK1Tap1x16F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	c1 := archsimd.LoadFloat32x8Slice(C[o0+8 : o0+16 : o0+16])
+	w0 := i * Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+16 : xBase+16])
+		b1 := archsimd.LoadFloat32x8Slice(X[xBase+8 : xBase+16 : xBase+16])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+		c1 = a0.MulAdd(b1, c1)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+	c1.StoreSlice(C[o0+8 : o0+16 : o0+16])
+}
+
+func conv1dK1Tap1x8F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	c0 := archsimd.LoadFloat32x8Slice(C[o0 : o0+8 : o0+8])
+	w0 := i * Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
+		a0 := archsimd.BroadcastFloat32x8(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+	}
+	c0.StoreSlice(C[o0 : o0+8 : o0+8])
+}
+
+func conv1dK1Tap1x4F32(X, W, C []float32, i, j, Cdim, xpLen, N int) {
+	o0 := i*N + j
+	c0 := archsimd.LoadFloat32x4Slice(C[o0 : o0+4 : o0+4])
+	w0 := i * Cdim
+	for ic := 0; ic < Cdim; ic++ {
+		xBase := ic*xpLen + j
+		b0 := archsimd.LoadFloat32x4Slice(X[xBase : xBase+4 : xBase+4])
+		a0 := archsimd.BroadcastFloat32x4(W[w0+ic])
+		c0 = a0.MulAdd(b0, c0)
+	}
+	c0.StoreSlice(C[o0 : o0+4 : o0+4])
+}
+
 func conv1dTap4x4F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
 	o0 := i*N + j
 	o1 := o0 + N
@@ -644,10 +1306,66 @@ func conv1dTap4x16F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) 
 			}
 		}
 	} else {
+		d := dilation
 		for ic := 0; ic < Cdim; ic++ {
 			xBase := ic*xpLen + j
 			wBase := ic * K
-			for k := 0; k < K; k++ {
+			k := 0
+			for ; k+2 < K; k += 3 {
+				{
+					bo := xBase
+					b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+					b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+					a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k+0])
+					c0 = a0.MulAdd(b0, c0)
+					c4 = a0.MulAdd(b1, c4)
+					a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k+0])
+					c1 = a1.MulAdd(b0, c1)
+					c5 = a1.MulAdd(b1, c5)
+					a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k+0])
+					c2 = a2.MulAdd(b0, c2)
+					c6 = a2.MulAdd(b1, c6)
+					a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k+0])
+					c3 = a3.MulAdd(b0, c3)
+					c7 = a3.MulAdd(b1, c7)
+				}
+				{
+					bo := xBase + d
+					b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+					b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+					a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k+1])
+					c0 = a0.MulAdd(b0, c0)
+					c4 = a0.MulAdd(b1, c4)
+					a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k+1])
+					c1 = a1.MulAdd(b0, c1)
+					c5 = a1.MulAdd(b1, c5)
+					a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k+1])
+					c2 = a2.MulAdd(b0, c2)
+					c6 = a2.MulAdd(b1, c6)
+					a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k+1])
+					c3 = a3.MulAdd(b0, c3)
+					c7 = a3.MulAdd(b1, c7)
+				}
+				{
+					bo := xBase + 2*d
+					b0 := archsimd.LoadFloat32x8Slice(X[bo : bo+8 : bo+8])
+					b1 := archsimd.LoadFloat32x8Slice(X[bo+8 : bo+16 : bo+16])
+					a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k+2])
+					c0 = a0.MulAdd(b0, c0)
+					c4 = a0.MulAdd(b1, c4)
+					a1 := archsimd.BroadcastFloat32x8(W[w1+wBase+k+2])
+					c1 = a1.MulAdd(b0, c1)
+					c5 = a1.MulAdd(b1, c5)
+					a2 := archsimd.BroadcastFloat32x8(W[w2+wBase+k+2])
+					c2 = a2.MulAdd(b0, c2)
+					c6 = a2.MulAdd(b1, c6)
+					a3 := archsimd.BroadcastFloat32x8(W[w3+wBase+k+2])
+					c3 = a3.MulAdd(b0, c3)
+					c7 = a3.MulAdd(b1, c7)
+				}
+				xBase += 3 * dilation
+			}
+			for ; k < K; k++ {
 				b0 := archsimd.LoadFloat32x8Slice(X[xBase : xBase+8 : xBase+8])
 				b1 := archsimd.LoadFloat32x8Slice(X[xBase+8 : xBase+16 : xBase+16])
 				a0 := archsimd.BroadcastFloat32x8(W[w0+wBase+k])
@@ -756,6 +1474,20 @@ func conv1dTap1x8F32(X, W, C []float32, i, j, Cdim, K, dilation, xpLen, N int) {
 // X 为 xp 的起点，xpLen 是 X 的行 stride，N 是 C 的行 stride。
 func conv1dTapRowsF32(X, W, C []float32, rows, Cdim, K, dilation, xpLen, N, jLo, jHi int) {
 	i := 0
+	if rows >= 5 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dTap5x16F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dTap5x8F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dTap5x4F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
+		}
+		i += 5
+		rows -= 5
+	}
 	if rows >= 4 {
 		j := jLo
 		for ; j+15 < jHi; j += 16 {
@@ -796,6 +1528,79 @@ func conv1dTapRowsF32(X, W, C []float32, rows, Cdim, K, dilation, xpLen, N, jLo,
 			conv1dTap1x4F32(X, W, C, i, j, Cdim, K, dilation, xpLen, N)
 		}
 	}
+}
+
+// conv1dK1RowsF32 计算 K=1 的 C 前 rows 行（1..5）在列 [jLo,jHi) 上的结果；
+// 权重按 [OC][C] 行主序读取，无内层 k 循环；按 5/4/2/1 行组合覆盖所有行。
+func conv1dK1RowsF32(X, W, C []float32, rows, Cdim, xpLen, N, jLo, jHi int) {
+	i := 0
+	if rows >= 5 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dK1Tap5x16F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dK1Tap5x8F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dK1Tap5x4F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		i += 5
+		rows -= 5
+	}
+	if rows >= 4 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dK1Tap4x16F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dK1Tap4x8F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dK1Tap4x4F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		i += 4
+		rows -= 4
+	}
+	if rows >= 2 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dK1Tap2x16F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dK1Tap2x8F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dK1Tap2x4F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		i += 2
+		rows -= 2
+	}
+	if rows >= 1 {
+		j := jLo
+		for ; j+15 < jHi; j += 16 {
+			conv1dK1Tap1x16F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		for ; j+7 < jHi; j += 8 {
+			conv1dK1Tap1x8F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+		if j+3 < jHi {
+			conv1dK1Tap1x4F32(X, W, C, i, j, Cdim, xpLen, N)
+		}
+	}
+}
+
+// conv1dTapGroupSize 返回行分组大小：默认 5 行（5x16 的 B load/FMA 比 4x16 低
+// 20%）；若 5 行分组不足以填满 worker 数（如 OC=8、workers=4）则回退 4 行，
+// 以保持并行度；单线程时优先 5 行。
+func conv1dTapGroupSize(OC, maxWorkers int) int {
+	if OC > 0 && conv1dTap5RowsEnabled {
+		n5 := (OC + 4) / 5
+		if maxWorkers <= 1 || n5 >= maxWorkers {
+			return 5
+		}
+	}
+	return 4
 }
 
 // conv1dF32FusedTapGemm 是 stride=1、group=1 dense conv1d 的 tap 融合实现：
@@ -864,7 +1669,7 @@ func conv1dF32FusedTapGemm(
 		oSlice := outData[n*OC*outL : (n+1)*OC*outL]
 		// 以 4 行为一组动态分配给 worker（不能用 forEachRangeParallel(OC)：
 		// 它在 OC<1024 时只开 1 个 worker，TTS 的 OC 通常 ≤768）。
-		const groupSize = 4
+		groupSize := conv1dTapGroupSize(OC, maxWorkers)
 		nGroups := (OC + groupSize - 1) / groupSize
 		forEachIndexParallel(nGroups, maxWorkers, func(gi int) {
 			i0 := gi * groupSize
@@ -876,7 +1681,7 @@ func conv1dF32FusedTapGemm(
 				return
 			}
 			// 列数非 8 倍数：先算到 scratch，再复制前 outL 列。
-			buf := make([]float32, 4*paddedN)
+			buf := make([]float32, groupSize*paddedN)
 			clear(buf[:rows*paddedN])
 			conv1dTapRowsF32(xp, wGroup, buf, rows, C, K, dilation, xpStride, paddedN, 0, paddedN)
 			for r := 0; r < rows; r++ {
@@ -909,7 +1714,7 @@ func conv1dF32K1TapGemm(
 	if activeConvConfig == nil || !activeConvConfig.SIMDEnabled() || !activeConvConfig.TiledGEMMEnabled() {
 		return false
 	}
-	const groupSize = 4
+	groupSize := conv1dTapGroupSize(OC, maxWorkers)
 	nGroups := (OC + groupSize - 1) / groupSize
 	paddedN := (L + 7) &^ 7
 	if conv1dTapNarrowTailsEnabled {
@@ -922,7 +1727,11 @@ func conv1dF32K1TapGemm(
 			forEachIndexParallel(nGroups, maxWorkers, func(gi int) {
 				i0 := gi * groupSize
 				rows := min(groupSize, OC-i0)
-				conv1dTapRowsF32(xSlice, wData[i0*C:], oSlice[i0*L:], rows, C, 1, 1, L, L, 0, L)
+				if conv1dK1FastKernelEnabled {
+					conv1dK1RowsF32(xSlice, wData[i0*C:], oSlice[i0*L:], rows, C, L, L, 0, L)
+				} else {
+					conv1dTapRowsF32(xSlice, wData[i0*C:], oSlice[i0*L:], rows, C, 1, 1, L, L, 0, L)
+				}
 			})
 		}
 	} else {
@@ -937,9 +1746,13 @@ func conv1dF32K1TapGemm(
 			forEachIndexParallel(nGroups, maxWorkers, func(gi int) {
 				i0 := gi * groupSize
 				rows := min(groupSize, OC-i0)
-				buf := make([]float32, 4*paddedN)
+				buf := make([]float32, groupSize*paddedN)
 				clear(buf[:rows*paddedN])
-				conv1dTapRowsF32(xp, wData[i0*C:], buf, rows, C, 1, 1, paddedN, paddedN, 0, paddedN)
+				if conv1dK1FastKernelEnabled {
+					conv1dK1RowsF32(xp, wData[i0*C:], buf, rows, C, paddedN, paddedN, 0, paddedN)
+				} else {
+					conv1dTapRowsF32(xp, wData[i0*C:], buf, rows, C, 1, 1, paddedN, paddedN, 0, paddedN)
+				}
 				for r := 0; r < rows; r++ {
 					copy(oSlice[(i0+r)*L:(i0+r)*L+L], buf[r*paddedN:r*paddedN+L])
 				}

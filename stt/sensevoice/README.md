@@ -200,11 +200,14 @@ Fun-ASR Nano 或其它模型会被拒绝。
 - **token**：解码只需 `tokens.txt`；`▁`（U+2581）→空格；不做繁简转换、不做 emoji 映射。
 - **特殊标签**：正文中的 `<|...|>` 统一删除（与 N150 FunASR 服务 `re.sub` 行为对齐）；
   首部 3 个 query 标签作为 `Language/Emotion/Event` 返回。
-- **语言提示**：`language` 是查询条件而非硬约束；**默认 auto**。实测同一 2 s 片段
-  `auto` 得 `开饭时间`，强制 `zh` 得 `开饭时间早`（ORT 亦如此）；强制错误语种可能退化。
-  因此 API 虽支持按次覆盖，生产不建议开放非 auto 值，除非对目标语料做过回归。
+- **语言提示**：`language` 是查询条件而非硬约束；**默认 auto**。2026-12-24 本机复核：同一 2 s
+  片段 `auto` 下 fp32 与 int8 均得 `开饭时间`；强制 `zh` 时 **fp32** 得 `开饭时间早`（此前 ORT
+  复核一致），**int8（默认/SIMD）仍为 `开饭时间`**。强制错误语种可能退化；API 虽支持按次覆盖，
+  生产不建议开放非 auto 值，除非对目标语料做过回归。详见 [QA.md](QA.md)。
 - **int8**：内存更小，但质量有可观测差异：en.wav `gold` → `code`（fp32/FunASR 为 `gold`）；
-  本包会如实返回模型结果（测试中明确断言 int8 的 `code`、fp32 的 `gold`）。
+  本包会如实返回模型结果（测试中明确断言 int8 的 `code`、fp32 的 `gold`）。2026-12-24 复核
+  `test_wavs` 5 个样本：除 en 的 `gold→code` 外，zh/ja/ko/yue 的 int8 与 fp32 文本一致，int8
+  默认构建与 SIMD 构建文本一致（42 s 仅运行 int8 SIMD 分段）；详见 [QA.md](QA.md)。
 - **与 FunASR 其它差异**：FunASR 用 FSMN-VAD 分段 + fbank dither=1.0（随机噪声），本包前端
   为整段（长音频由 `LongTranscriber` 先切段再逐段提特征）+ dither=0（确定性）；真实语音样本上
   可能偶发个别 token/空格差异（如 ja `き/け`、ko 空格），中文 TTS 样本逐字一致。FunASR 的
@@ -268,6 +271,27 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
 
 `testdata/` 为模型/公开 test_wavs 的派生测试数据，仅用于本仓库测试；模型权重许可见上。
 
+## 质量与参照核对（QA）
+
+完整记录见 [QA.md](QA.md)（2026-12-24 19:47–19:52，本机；本轮不改性能代码、不操作 N150）。
+
+- **参照结论**：lead 在 N150 生产用 `sherpa_onnx 2.0.4` + 同一份 int8 模型/tokens 复核：
+  `zh_2s.wav` → `开饭时间`、`zh_13_6s.wav` → 标准 66 rune；本机 Go fp32/int8 2 s 均为
+  `开饭时间`。**`开放时间` vs `开饭时间` 是 FunASR PyTorch 管线 vs sherpa-onnx ONNX 管线的差异，
+  不是 Go 前端或 int8 的 bug**。
+- **文本一致性（本机 Go，ITN=false，auto）**：`test_wavs` 的 zh/ja/ko/yue 整段 fp32 与 int8
+  文本一致；en 为已知 `gold`→`code`（int8）；2 s、13.6 s、42 s 长音频分段（42 s 仅 int8 SIMD）
+  均与基线一致；int8 默认构建与 SIMD 构建在两者都运行过的样本（test_wavs 5、2 s、13.6 s、静音）
+  上文本一致。2 s 强制 `zh` 的差异仅出现在 fp32（`开饭时间早`），int8 仍为 `开饭时间`。
+- **空/静音**：空 WAV → `ErrEmptyAudio`；<25 ms → 显式长度错误；**原始 `Recognizer` 不做 VAD，
+  2 s 数字静音会输出 `그`（ko/EMO_UNKNOWN），不是空文本**；`LongTranscriber`（Silero VAD + 能量）
+  对全静音不调用 ASR、返回空文本（`TestLongTranscriberAllSilence`）。
+- **N150 性能差距（lead 实测，int8，4 线程）**：sherpa-onnx C++ `0.154 s`（2 s）/`0.929 s`
+  （13.6 s）vs 本包 Go `0.979 s`/`6.141 s`（约慢 6.4×/6.6×）。差距主要来自 MatMulInteger 内核
+  （Go uint8 AVX2 4×16 vs C++/ORT 优化 int8 GEMM；N150 有 AVX-VNNI，但 Go 1.26 archsimd 当前无
+  可用 VNNI 字节点积封装）。纯 Go 约束下已接近上限，**不再尝试重构 matmul 内核**。详见
+  [PERF.md](PERF.md) H 节。
+
 ## 性能/内存与 N150 限制
 
 详见 [`PERF.md`](PERF.md)。要点（本机 4 vCPU，纯 Go 解释器默认优化）：
@@ -312,9 +336,11 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
   - 测试：共享工作树（含协作者 WIP）默认/SIMD 全量 `stt/sensevoice`、`stt/vad`、`internal/ops`
     均 PASS（默认 46.457/1.470/0.639 s；SIMD 12.251/1.075/1.133 s，`GOMEMLIMIT=6GiB`）；
     干净快照默认/SIMD 全量、targeted `-race` 均 PASS。
-  - N150：最近预览 2 s 1.068 s、13.6 s 6.757 s、42 s 21.103 s；本次本机 SIMD 再降 8–12%，
-    需重建 `GOEXPERIMENT=simd` 二进制后由 lead 复测（预计 2 s ≈0.95–1.0 s、13.6 s ≈6.0–6.2 s、
-    42 s ≈19 s，仅推算未实测）；未操作 N150。
+  - N150：此前预览 2 s 1.068 s、13.6 s 6.757 s、42 s 21.103 s；**最新 lead 实测（int8 4 线程）**：
+    Go 2 s **0.979 s**、13.6 s **6.141 s**；sherpa-onnx C++ 2 s 0.154 s、13.6 s 0.929 s（约慢
+    6.4×/6.6×）。差距主要来自 MatMulInteger 内核（AVX2 4×16 vs C++/ORT；N150 有 AVX-VNNI 但 Go
+    archsimd 当前不可用），纯 Go 约束下已接近上限，不再重构内核；详见 QA.md / PERF.md H 节。
+    未操作 N150。
 - **长音频分段（本机 int8，`GOMEMLIMIT=3GiB`；2026-12-24 18:10–18:15 实测，优化前）**：
   - 13.6 s → 2 段（7.68 s + 5.92 s）：**13.96 s / 峰值 RSS 2.68 GB**（整段 int8 为 12.97 s / 3.23 GB）；
     文本与整段基线一致。
@@ -341,18 +367,23 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
   ~9.7–9.8 GB（N150 8 GB 必 OOM），本包不会自动拦截。
 - 分段识别：模型上下文不跨段，切点粒度为 32 ms；边界处可能有个别字词/标点/空格差异；无 overlap
   （不产生重复文本，但也没有重叠上下文）；文本拼接空格为启发式；Tokens 不含边界补的空格；
-  纯静音长音频返回空文本（不调用 ASR）；`Segments` 只含语音岛+padding，不覆盖长静音。
+  纯静音长音频返回空文本（不调用 ASR，**仅 `LongTranscriber` VAD/能量路径**）；`Segments` 只含
+  语音岛+padding，不覆盖长静音。**原始 `Recognizer.Transcribe` 不做 VAD，数字静音会输出短 token**
+  （本次 2 s 静音为 `그`/ko/`EMO_UNKNOWN`）；静音过滤请用 `LongTranscriber` 或调用方前置 VAD。
 - Silero VAD：仅验证 16 kHz v5（`input/state/sr`）；模型文件不在本仓库；`sr` 必须用标量调用
   （见上）；VAD 对纯音/异常音频可能判非语音，此时若非静音会回退能量分段；极端低信噪比/远场
   可能漏检，可调 `VADThreshold`/`EnergyRelThreshold` 或 `Disabled=true`（整段）兜底。
-- int8 精度差异（en `gold`→`code`）；默认 auto 选 fp32；int8 需按场景回归。
-- 语言 hint 会影响边界解码（2 s auto/zh 差异）；建议固定 auto；`Language` 覆盖仅给高级用户。
+- int8 精度差异（en `gold`→`code`）；本次 5 个官方样本其余语种与 fp32 一致（小样本，非全面保证）；
+  默认 auto 选 fp32；int8 需按场景回归（见 [QA.md](QA.md)）。
+- 语言 hint 会影响边界解码（2 s `zh`：fp32 `开饭时间早`，int8 仍 `开饭时间`；auto 两者均
+  `开饭时间`）；建议固定 auto；`Language` 覆盖仅给高级用户。
 - ITN 默认 false 以对齐现网；开启后标点/数字/英文大写变化需下游确认。
 - 与 FunASR 的分段/dither/词表空格差异可能导致个别 token 不同（中文 TTS 样本已逐字对齐）。
 - 仅 16 kHz 单声道；不支持流式/取消/最大时长/batch>1/时间戳精确对齐/繁简转换/emoji 映射。
 - 模型版本绑定：测试/期望值针对 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`；
   换用 2025-09-09（粤语微调）或其它模型需重新生成 testdata 与回归。
-- 尚未在 N150 上实测本包（按约束未上传模型/未在 N150 运行）；本机数据仅作参考。
+- N150 已有 lead 的预览/生产参照与 C++/Go 对比实测（见 [QA.md](QA.md)、PERF.md H 节）；本机数据
+  仅作参考，N150 生产操作由 lead 统一负责。
 - 验证状态（2026-12-24 19:05 更新）：
   - 默认构建：`go test ./stt/sensevoice -count=1` PASS（32.256 s，含 TestFP32/TestInt8 全量/
     TestAutoSelection/metadata）；`internal/ops` 全量 PASS（0.398 s）；`stt/vad` 全量 PASS
@@ -370,6 +401,8 @@ SENSEVOICE_PERF=1 SENSEVOICE_PERF_MODEL=int8 go test ./stt/sensevoice -run TestP
     `stt/sensevoice`/`stt/vad`/`internal/ops` 亦 PASS（`GOMEMLIMIT=6GiB`）。clean SIMD
     `TestPerfMetrics/int8`：2 s 0.319/0.336 s、13.6 s 1.679 s；VmHWM after_13s 3,225,300 kB
     （<3.23 GB）；长音频分段 1.825 s / 2687.0 MB；文本 `开饭时间`/66 rune 一致。42 s 未重测。
+  - **QA/参照核对（19:47–19:52）**：见 [QA.md](QA.md) 与 PERF.md H 节；本轮只做文档/质量核对，
+    未改性能代码、未改 `cmd/`、未操作 N150、未 commit。
   - 此前（18:15/18:45/19:05）的 VAD、长音频 13.6 s/42 s 分段、int8 内核验证保留；42 s 本次
     未重测；fp32 `TestPerfMetrics`/benchmark 仍未跑。详见 PERF.md G 节与验证追加。
 

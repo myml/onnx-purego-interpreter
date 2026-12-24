@@ -11,7 +11,10 @@ func opScatterND(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error)
 	if len(inputs) < 3 {
 		return nil, fmt.Errorf("ScatterND: expected 3 inputs")
 	}
-	reduction := node.GetAttrString("reduction", "none")
+	reduction, err := validateScatterReduction(node, "ScatterND")
+	if err != nil {
+		return nil, err
+	}
 	switch data := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		return scatterND(data, inputs[1], inputs[2], reduction)

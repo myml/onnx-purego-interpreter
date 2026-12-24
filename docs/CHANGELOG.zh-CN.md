@@ -2,7 +2,43 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 N150 实测、最新二进制并发/混合复测（上一版已测）、完整单二进制非 WAV 上传、TTS 性能（N150 v00 仍约 1.7x 实时）与剩余热点、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)。当前与现网 Python 同模型对比 Python TTS/ASR 均更快；建议 TTS no-go、ASR 有条件 go、不整体切双 go；未切生产、未做生产切换/回滚演练。
+> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `83af9c95…` N150 实测、最新二进制 `511a91c9…` 并发/混合复测（上一版 `1b49cb35…` 已测）、完整单二进制非 WAV 上传、TTS 性能（N150 v00 仍约 1.5x 实时，不要写已实时）与剩余热点、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；建议 TTS no-go、ASR 仅“有条件 go”（定位去 Python/PyTorch 依赖/回退，不以性能为理由）、不整体切双 go；未切生产、未做生产切换/回滚演练。
+
+## 2026-12-24（第八阶段收尾：TTS 5x16/K=1 专用内核/K 展开、ASR QA/参照、opset 18 第七批、N150 最新预览/并发）
+
+### TTS 第七阶段：5x16 融合内核 + K=1 专用无内层循环内核 + K 3-tap 展开（已落地）
+
+- **5x16 融合内核**（含 5x8/5x4）：10 YMM 累加器 + 2B + 1A = **13 个寄存器**；`conv1dTapGroupSize` 自适应行分组，默认 **5 行**（`conv1dTap5RowsEnabled` 默认 true）；5 行组不足以填满 worker 时回退 4 行。
+- **K=1 专用无内层循环内核**：`conv1dK1Tap5x16/4x16/2x16/1x16` 等（`conv1dK1FastKernelEnabled` 默认 true）；无 `for k`、无 im2col/B panel/权重打包。
+- **K 循环按 3 tap 展开**：K=3 原本已展开；K=5/7/11 通用分支每次展开 3 tap，保持 (ic,k) 顺序。
+- **本轮未新增并行代码**：`addBias` 已按行并行、ConvTranspose col2im 已按 ocPerGroup 并行、binary same-shape 已并行；低 OC 列拆分收益小未做；Pad/非 same-shape binary/小 OC ConvTranspose 仍串行。**`GOAMD64=v3` 本机无稳定收益，不改默认构建**。N150 A/B 候选开关：`conv1dTap5RowsEnabled=true`、`conv1dK1FastKernelEnabled=true`、`conv1dTapNarrowTailsEnabled=false`、`conv1dParallelMinWork=500000`。
+- 本机最新（零噪声；与 ORT）：v00 `你好世界。` **默认 3.80–3.99s / SIMD 完整 515ms（多次 489–524ms）**（上阶段 564–584ms，约 **−8.7%**；maxAbs 默认 8.77e-6 / SIMD **3.699e-6**）；`。` **默认 1.039–1.124s / SIMD 完整 176.6ms（多次 173–174ms）**（上阶段 186.5–196.4ms，约 −5.3%；maxAbs 7.74e-8）；`a。` **默认 1.171–1.357s / SIMD 184.4ms**（上阶段 205.8ms，约 −10.4%；maxAbs 7.31e-8）。相对最早：v00 SIMD 约 **92x**（47.3s→0.515s）、短句约 **66x**（11.7s→0.177s）；当前默认 v00 约为当前 SIMD 的 **7.4x**、短句约 **6x**。
+- 当前热点：`conv1dTap5x16F32` **58.4% flat / 70.4% cum**、`StoreSlice` **14.4%**、Broadcast 4.0%、2x16 3.2%/4.8%、4x16 2.4%、binaryOp.func4 1.6%、ConvTranspose col2im 1.6%、Pad 1.6%、addBias 0.8%、K1 5x16 0.8%、5x8 0.8%；平均 **2.57 核**（宿主有干扰；N150 之前 2.74）。剩余：Store 14.4%、行尾 2x16/4x16 ~5.6%、非 conv 小 op 约 5%、并行度受小 op/依赖链限制；下一步可试 5x16 store 融合、3x16 行尾、bias 融合、并行化 Pad/binary/小 OC ConvTranspose、持久 worker pool。**N150 TTS v00 仍约 1.5x 实时，不要写已实时。**
+
+### N150 第八阶段最新预览 + 与现网 Python/sherpa 对比（非生产，已结束）
+
+- **最新预览**：最新 SIMD SHA **`511a91c9…c239b`**（同轮默认 `83af9c95…158d`，本轮未单独 N150 实测）；`GOMEMLIMIT=3GiB GOMAXPROCS=4`、11300/17860 + 独立 settings；现网 10300/7860、三服务、settings 未动；预览停止、端口关闭；生产 HTTP 200/服务 active；**未切生产**。结果：TTS `。` **0.472s**、v00 **1.540s**（1.022s 音频，**RTF≈1.51，仍约 1.5x 实时，不要写已实时**；上一版 1.753s，约 −12%）、流式 **1.622s**；ASR 2s **0.932s**（RTF 0.466）、13.6s **6.308s**（0.464）、42s **20.454s**（0.487），2s/13.6s/42s 文本全匹配（42s 3× 标准文案逐字一致），FAILURES 0；峰值 RSS：TTS v00 后 1.987GB、流式后 2.401GB、13.6s 后 3.118GB、42s 后 **3.402GB**；无 OOM。**TTS 仍约 1.5x 实时，TTS no-go 维持；ASR RTF≈0.46–0.49（仍慢于 FunASR/sherpa）。**
+- **与现网 Python 同模型对比（TTS）**：Python `melo-tts-api` 加载同一 `model.onnx`（sha256 `bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d`）；Python TTS `。` 0.179s、v00 0.696s（RTF≈0.68）；Go 最新 0.472/1.540s 仍慢于 Python（约 2.6x/2.2x）；**不是不同模型**。
+- **ASR QA/参照（已落地；详见 `stt/sensevoice/QA.md`）**：N150 生产 `/opt/tts/bin/python` 的 sherpa-onnx 2.0.4 C++/ORT 用同一 `/opt/asr-go/models/sensevoice/model.int8.onnx` + tokens：`zh_2s.wav` → **`开饭时间`**、13.6s → 标准 66 rune，与 Go 一致；本机 Go fp32 2s 也 `开饭时间`。**`开放时间` vs `开饭时间` 是 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug；Go 与 sherpa C++ 文本一致。** sherpa C++ N150 4 线程：2s **0.144–0.154s**、13.6s **0.889–0.970s**；Go 最新 2s **0.932–0.979s**、13.6s **6.141–6.308s**，约慢 **6–6.6×**；N150 支持 AVX-VNNI 但 Go 1.26 `archsimd` 无可用的 uint8×int8 VNNI 封装；纯 Go 约束下内核已接近上限，**不再重构 matmul 内核**。本机 QA：`test_wavs` 5 个样本 fp32/int8 一致（en 已知 `gold`→`code`）；原始 `Recognizer` 对 2s 数字静音输出 `그`（三路一致）；`LongTranscriber` 静音返回空文本；42s 分段本地 5 段/198 rune、VmHWM **2,975.8MB**、5.490s（宿主有 TTS 干扰，仅参照）；N150 2s/13.6s/42s 文本全匹配。
+- **建议**：ASR **仅“有条件 go”**，定位为去 Python/PyTorch 依赖/回退，不以性能为理由；需生产语料 CER/WER/关键词回归、保留 FunASR 与回滚、VAD/≤10s、MemoryHigh/MemoryMax、切换/回滚演练；TTS no-go；不整体切双 go；当前未切生产。
+
+### 最新并发/默认/混合（上一版 `1b49cb35…`/`23c6f05e…`；非最新；已清理）
+
+- 使用上一版二进制（SIMD `1b49cb35…2fac51`、default `23c6f05e…5607`），**非最新 `511a91c9…`/`83af9c95…`**；**最新未重复并发/默认/混合，最新默认 `83af9c95…` 未 N150 实测**。同预览端口/settings、`GOMEMLIMIT=3GiB GOMAXPROCS=4`、双 go/int8/VAD。
+- SIMD 2TTS+2ASR：TTS 短 **1.007s**、v00 stream **3.868s**、ASR 2s **2.253/4.285s**（`开饭时间`），墙钟 **4.286s**，VmHWM **2,397.9MB**，最低 avail **4,458.0MB**；42s ASR+短 TTS：ASR **17.360s**（198 字逐字一致）、TTS **0.802s**，墙钟 **17.363s**，HWM **3,031.6MB**，avail **3,821.2MB**。
+- 默认 `23c6f05e…`：TTS 短 **1.999s**、v00 **8.031s**、ASR 2s **1.546s**、42s **32.836s**，HWM **3,395.1MB**，avail **3,522.1MB**。
+- 混合：go TTS+http ASR（TTS 0.592s、ASR 0.853s；FunASR `开放时间`）；http TTS+go ASR（TTS 0.284s、ASR 1.918s；`开饭时间`）；无 OOM/协议 bug。上一版阶段七预览历史：TTS `。` 0.506s/v00 1.753s/流式 1.855s、ASR 0.979/6.141/20.563s、RSS 1.996/2.402/3.122/3.412GB；更早 `2c1a…`/`8d7e…` 为历史。详见 deploy §5.1 与 `/root/n150/work/`。
+
+### opset 18 第七批（已落地）
+
+- Resize nearest_mode tie 规则修正：`round_prefer_floor` 默认 frac==0.5 取小、`round_prefer_ceil` 取大、`floor`/`ceil`、未知模式报错；Resize-10 无 `nearest_mode`、nearest 等价 floor/asymmetric、忽略 v10 `nearest_mode` 属性；Upsample-9 共享路径改 asymmetric+floor（scale=2 不变、小数 scale 更正确）。
+- ScatterElements/ScatterND reduction 版本/取值校验（v<16 携带属性报错；v16/17 none/add/mul；v18 min/max；非法值报错）；ScatterElements 支持 int32/int64 indices、负索引、越界/rank/axis/updates shape/dtype 校验；ScatterND 接 reduction 校验；analysis 增加版本/取值 conflict 用例；测试 `resize_nearest_test.go`、`scatter_validation_test.go`。
+- 剩余：Cast uint16/int16/uint32/uint64/f16/bf16、Scatter 类型矩阵/广播、GroupNorm 校验、ConvTranspose `auto_pad` / `output_shape` 校验、Bitwise 广播、BitShift 非 uint8、版本化注册/矩阵。`Operators.md` 统计保持 **198 / ✅165 / ❌33 / Test ✅124**。
+
+### 测试与文档（第八阶段）
+
+- 本轮验证：默认全量 `go test ./...` exit 0（STT 默认约 **26.98s**）；`GOEXPERIMENT=simd` 全量 exit 0（STT 约 **8.57s**）；`go vet ./...`、`go build ./...`、`git diff --check` 通过。新增/更新测试：`conv1d_tap_fastpath_test.go`（5x16/5 行/K1 专用/K 展开）、`resize_nearest_test.go`、`scatter_validation_test.go`；`stt/sensevoice/QA.md` 记录 QA/参照。
+- 文档同步：`README.md`（TTS 第七阶段、N150 第八阶段、并发/默认/混合标注、ASR QA/`开放时间` 归因修正、Python/sherpa 对比、go/no-go、opset 第七批、测试/QA 链接）；`tts/melotts/README.md`；`docs/MODEL_SPECIALIZATIONS.zh-CN.md`；`Operators.md`（Resize/Upsample/Scatter；统计不变）；`cmd/wyoming-bridge/deploy/README.md`（§5.1 最新预览、Python/sherpa、上一版并发、§6/§7/§8、QA）；本 CHANGELOG。旧阶段数值保留为历史并标注；未改源码/其它包 README/QA；未 commit。
 
 ## 2026-12-24（第七阶段收尾：TTS 1×1 conv 接入 tap、ASR ctc_lo 列块流水、opset 18 第六批、N150 最新预览/Python 对比/go-no-go）
 

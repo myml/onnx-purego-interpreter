@@ -412,6 +412,14 @@ var conv1dFusedTapEnabled = true
 // 融合路径（默认 true）；关闭后回退到原 1x1 直通 GEMM 路径（A/B/测试用）。
 var conv1dK1TapEnabled = true
 
+// conv1dTap5RowsEnabled 控制 tap 融合路径是否使用 5 行分组/微内核（5x16/5x8/5x4）；
+// 关闭后使用 4 行分组（4x16/4x8/4x4）做 A/B；N150 可临时切换该变量。
+var conv1dTap5RowsEnabled = true
+
+// conv1dK1FastKernelEnabled 控制 1x1 层是否使用无内层 k 循环的专用 K=1 内核
+// （默认 true）；false 时回退通用 tap K=1 内核（A/B 用）。
+var conv1dK1FastKernelEnabled = true
+
 // conv1dTapNarrowTailsEnabled 控制 tap 融合路径对 outL 尾列的列宽：true 时
 // 补齐到 4 的倍数并用 4 列 128-bit（Float32x4）尾内核（4x4/2x4/1x4），
 // false 时补齐到 8 的倍数（4x8/2x8/1x8）。默认 false：本机实测窄尾慢约 4%

@@ -76,6 +76,17 @@ func opResize(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 	coordMode := node.GetAttrString("coordinate_transformation_mode", defaultCoordMode)
 	nearestMode := node.GetAttrString("nearest_mode", "round_prefer_floor")
 	cubicCoeffA := float64(node.GetAttrFloat("cubic_coeff_a", -0.75))
+	if node.OpsetVersion > 0 && node.OpsetVersion <= 10 {
+		// Resize-10 没有 nearest_mode 属性：nearest 行为等价于 floor 采样
+		// （coordinate_transformation_mode 也隐式为 asymmetric）。
+		nearestMode = "floor"
+	} else if mode == "nearest" {
+		switch nearestMode {
+		case "round_prefer_floor", "round_prefer_ceil", "floor", "ceil":
+		default:
+			return nil, fmt.Errorf("Resize: invalid nearest_mode %q", nearestMode)
+		}
+	}
 
 	// cubic 自 Resize-11 引入；Resize-10 仅支持 nearest/linear。
 	if mode == "cubic" && node.OpsetVersion > 0 && node.OpsetVersion <= 10 {
@@ -740,8 +751,17 @@ func resizeNearestIndexAtCoord(coord float64, nearestMode string) int {
 		return int(math.Floor(coord))
 	case "ceil":
 		return int(math.Ceil(coord))
-	default:
+	case "round_prefer_ceil":
+		// 恰好 .5 时取较大下标（向上）。
 		return int(math.Floor(coord + 0.5))
+	default:
+		// ONNX 默认 round_prefer_floor：恰好 .5 时取较小下标（向下）。
+		// 对非 .5 坐标与四舍五入一致。
+		fl := math.Floor(coord)
+		if coord-fl > 0.5 {
+			return int(fl) + 1
+		}
+		return int(fl)
 	}
 }
 
@@ -1050,7 +1070,8 @@ func opUpsample(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) 
 
 	switch dt := inputs[0].(type) {
 	case *tensor.Dense[float32]:
-		return []tensor.Tensor{resizeDense(dt, scales, nil, mode, "half_pixel", "round_prefer_floor", -0.75)}, nil
+		// Upsample-9 的坐标语义与 Resize-10 相同：asymmetric，nearest 为 floor。
+		return []tensor.Tensor{resizeDense(dt, scales, nil, mode, "asymmetric", "floor", -0.75)}, nil
 	default:
 		return nil, fmt.Errorf("Upsample: unsupported type %T", inputs[0])
 	}

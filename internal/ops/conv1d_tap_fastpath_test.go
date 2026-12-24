@@ -56,16 +56,20 @@ type conv1dTapMode struct {
 	name   string
 	fused  bool
 	narrow bool
+	five   bool
+	k1fast bool
 }
 
 func conv1dTapRun(t *testing.T, tc conv1dTestCase, mode conv1dTapMode) []float32 {
 	t.Helper()
-	oldFused, oldNarrow, oldCfg := conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, activeConvConfig
+	oldFused, oldNarrow, oldFive, oldK1, oldCfg := conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, conv1dTap5RowsEnabled, conv1dK1FastKernelEnabled, activeConvConfig
 	defer func() {
-		conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, activeConvConfig = oldFused, oldNarrow, oldCfg
+		conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, conv1dTap5RowsEnabled, conv1dK1FastKernelEnabled, activeConvConfig = oldFused, oldNarrow, oldFive, oldK1, oldCfg
 	}()
 	conv1dFusedTapEnabled = mode.fused
 	conv1dTapNarrowTailsEnabled = mode.narrow
+	conv1dTap5RowsEnabled = mode.five
+	conv1dK1FastKernelEnabled = mode.k1fast
 	activeConvConfig = DefaultKernelConfig()
 
 	icPerGroup := tc.C / tc.group
@@ -93,9 +97,10 @@ func conv1dTapRun(t *testing.T, tc conv1dTestCase, mode conv1dTapMode) []float32
 
 func TestConv1DTapFastPaths(t *testing.T) {
 	modes := []conv1dTapMode{
-		{name: "fused-narrow", fused: true, narrow: true},
-		{name: "fused-wide", fused: true, narrow: false},
-		{name: "old-col", fused: false, narrow: true},
+		{name: "fused-5row-narrow", fused: true, narrow: true, five: true, k1fast: true},
+		{name: "fused-5row-wide", fused: true, narrow: false, five: true, k1fast: true},
+		{name: "fused-4row-k1gen", fused: true, narrow: false, five: false, k1fast: false},
+		{name: "old-col", fused: false, narrow: true, five: true, k1fast: true},
 	}
 	const tol = 2e-4
 	for _, tc := range conv1dTapTestCases() {
@@ -143,12 +148,14 @@ func TestConv1DTapFastPaths(t *testing.T) {
 // TestConv1DTapFallbackConfigs 验证关闭 SIMD / 关闭 tiled GEMM 时，新快速路径
 // 不会启用，结果与 float64 参考一致（UseSIMD=false、UseTiledGEMM=false 回退）。
 func TestConv1DTapFallbackConfigs(t *testing.T) {
-	oldCfg, oldFused, oldNarrow := activeConvConfig, conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled
+	oldCfg, oldFused, oldNarrow, oldFive, oldK1 := activeConvConfig, conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, conv1dTap5RowsEnabled, conv1dK1FastKernelEnabled
 	defer func() {
-		activeConvConfig, conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled = oldCfg, oldFused, oldNarrow
+		activeConvConfig, conv1dFusedTapEnabled, conv1dTapNarrowTailsEnabled, conv1dTap5RowsEnabled, conv1dK1FastKernelEnabled = oldCfg, oldFused, oldNarrow, oldFive, oldK1
 	}()
 	conv1dFusedTapEnabled = true
 	conv1dTapNarrowTailsEnabled = true
+	conv1dTap5RowsEnabled = true
+	conv1dK1FastKernelEnabled = true
 
 	kcNoSIMD := DefaultKernelConfig()
 	kcNoSIMD.UseSIMD = false

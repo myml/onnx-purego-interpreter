@@ -383,11 +383,68 @@ VmHWM 3147–3150 MB（优化前）。总分配大头是 elementwise/cast 的小
 3. 默认构建 13.6 s 仍纯 Go ~3.4–3.6 s；N150 需用 `GOEXPERIMENT=simd` 二进制获得本次收益。
 4. int8(signed) SIMD 未实现；ctc_lo 末尾 15 列纯 Go（占比 <0.1%，可忽略）；42 s 整段/分段
    本次未重测；N150 未实测（lead 统一测）。
-5. N150 参考：最近预览 2 s 1.068 s（RTF 0.534）、13.6 s 6.757 s、42 s 21.103 s；本次本机 SIMD
-   再降约 8–12%（13.6 s 1.911→1.679 s、2 s 0.354/0.364→0.319/0.336 s）；按同向估计 N150
-   2 s ≈0.95–1.0 s、13.6 s ≈6.0–6.2 s、42 s ≈19 s（**仅推算，未实测**；需重建 simd 二进制复测）。
+5. N150 参考：phase7 预览时 2 s 1.068 s（RTF 0.534）、13.6 s 6.757 s、42 s 21.103 s；**最新 lead
+   实测（int8，4 线程）Go 为 2 s 0.979 s、13.6 s 6.141 s**，sherpa-onnx C++ 2.0.4 为 0.154 s /
+   0.929 s（约慢 6.4×/6.6×）。差距主要来自 MatMulInteger 内核（见 QA.md 与下方 H 节）；
+   纯 Go 约束下当前已接近上限，不再重构内核。
+
+## H. 质量/参照核对与 N150 性能差距（2026-12-24 19:47–19:52）
+
+> 本轮只做质量/参照核对与文档记录：未改性能代码、未改 `cmd/`、未操作 N150 生产、未 commit。
+> 完整一致性表、复现命令与已知差异见 [QA.md](QA.md)。
+
+### 参照核对（lead 在 N150 生产核实）
+
+- N150 `/opt/tts/bin/python` + `sherpa_onnx 2.0.4`，使用与 Go 相同的 `/opt/asr-go/models/sensevoice/
+  model.int8.onnx` + tokens：`zh_2s.wav` → **`开饭时间`**；`zh_13_6s.wav` → 标准 66 rune 文案；
+  本机 Go fp32/int8 对同一 2 s 片段也均为 `开饭时间`。
+- **结论**：`开放时间` vs `开饭时间` 是 **FunASR PyTorch 管线 vs sherpa-onnx ONNX 管线**差异，
+  **不是 Go 前端（fbank/LFR/CMVN）或 int8 推理的 bug**；Go 与 sherpa-onnx 2.0.4 在同一 ONNX
+  模型上一致。不应据此修改 Go 前端。
+
+### 本机 Go 文本一致性（2026-12-24 19:47–19:52，ITN=false，auto，`GOMEMLIMIT=6GiB`）
+
+- `test_wavs` 整段：zh/ja/ko/yue 的 fp32 与 int8（默认/SIMD）文本完全一致；**en int8 = `...fifty
+  pieces of code`，fp32 = `...fifty pieces of gold`**（已知 `gold`→`code`，测试已锁定）；
+  auto 检测语言标签分别为 `zh`/`en`/`ja`/`ko`/`yue`，emotion=`NEUTRAL`、event=`Speech`。
+- 2 s `zh.wav` 前缀：fp32/int8 均 `开饭时间`；强制 `Language=zh` 时 fp32 `开饭时间早`，int8 默认/
+  SIMD 仍 `开饭时间`（强制 hint 的差异仅在本机 fp32 出现；auto 不受影响）。
+- 13.6 s `n150_sample_tts_fp32.wav`：fp32 / int8 默认 / int8 SIMD 均为标准 66 rune 文案；
+  VmHWM：fp32 5069 MB、int8 3145–3150 MB（本机）。
+- 42 s `long_3x13s_42s.wav`：int8 SIMD `TestLongAudioReal`（VAD 5 段）PASS，198 rune = 3× 标准
+  文案逐字一致，VmHWM 3,047,232 kB（2975.8 MB）；**42 s 整段/fp32/默认构建未重跑**（整段约
+  9.7–9.8 GB，超 N150 8 GB，按约束避免）。
+- 空/静音：空 WAV → `ErrEmptyAudio`；1 采样 → `audio too short; need at least 25 ms ...`；
+  **原始 `Recognizer.Transcribe` 对 2 s 数字静音输出 `그`（ko / `EMO_UNKNOWN` / `Speech`），三路
+  一致，不是空文本**；`LongTranscriber` VAD/能量路径全静音不调用 ASR、返回空文本（
+  `TestLongTranscriberAllSilence` PASS）。原始 `Recognizer` 不做 VAD，静音过滤需用 `LongTranscriber`
+  或调用方前置 VAD。
+- int8 默认与 SIMD 构建在两者都运行过的样本（`test_wavs` 5、2 s、13.6 s、静音）上文本一致
+  （SIMD 仅改 MatMulInteger 累加实现，逐位一致）；42 s 仅运行 int8 SIMD 分段。
+
+### N150 性能差距（lead 实测，int8，4 线程）
+
+| 项目 | 2 s | 13.6 s |
+|---|---:|---:|
+| sherpa-onnx C++ 2.0.4 | **0.154 s** | **0.929 s** |
+| 本包 Go（`GOEXPERIMENT=simd`） | 0.979 s | 6.141 s |
+| Go / C++ | ≈6.4× | ≈6.6× |
+
+- 剩余差距**主要来自 MatMulInteger 内核**：Go 为纯 Go + `archsimd` AVX2 256-bit 的 uint8
+  4 行×16 列内核（`Uint16` 乘 + 宽化到 `Uint32` 累加，无 VNNI 字节点积）；C++/ORT 使用手工优化的
+  int8 GEMM（VNNI/多级缓存/寄存器分块等）。
+- N150 支持 AVX-VNNI，但 Go 1.26 的 `simd/archsimd` 目前**不提供可用的 uint8×int8→int32
+  VNNI/字节点积封装**（其 256-bit API 只有 Uint16 乘法、饱和 `DotProductPairsSaturated` 等，
+  无法在 255×255 范围直接得到无饱和 int32 点积）；加上 Go 寄存器/代码生成限制，纯 Go 约束下
+  当前 4×16 内核已接近上限。
+- 其它项（binaryOp、DynamicQuantizeLinear、softmax/exp、GC、fp32 attention GEMM 等）合计约
+  35–40% CPU，但不是与 C++ 差距的主因。**不再尝试重构 matmul 内核**（边界与收益/风险见 G 节）。
+- 本机 4 vCPU 容器与 N150 硬件不同，不直接比较绝对耗时；N150 数字由 lead 实测，本机不操作 N150。
 
 ## C. N150 约束与推算（未实测）
+
+> 注（2026-12-24 19:52）：N150 已有 lead 的预览/生产参照实测及 C++/Go 对比，见上方 H 节与
+> [QA.md](QA.md)；本节是早期按硬件参数做的推算，仅作背景保留。
 
 N150（`speech-test`）：Intel N150 4 核 E-core、8 GiB 内存；现有 FunASR 服务 RSS ≈ 1.22 GB。
 按本机 4 vCPU（Zen5 级）与 N150 单核性能差约 2–3 倍推算：
@@ -540,3 +597,19 @@ SENSEVOICE_LONG=1 GOMEMLIMIT=3GiB SENSEVOICE_LONG_MODEL=int8 \
     文本一致；HWM 3147–3151 MB；allocation 13.6 s 2579–2582 MB、2 s 395–399 MB。
 - 未执行：42 s 整段/分段、fp32 `TestPerfMetrics`/benchmark、N150 实测；binaryOp/Cast 分配优化未改；
   int8(signed) SIMD 未实现；未 commit。
+
+
+## QA/参照核对追加（2026-12-24 19:52）
+
+- 新增 [QA.md](QA.md)：记录 lead 的 N150 sherpa_onnx 2.0.4 参照核对（`开饭时间`/66 rune；
+  `开放时间` vs `开饭时间` 为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，非 Go 前端/int8 bug）、
+  本机 Go fp32/int8 在 `test_wavs` 5 样本 + 2 s + 13.6 s + 42 s 长音频分段 + 静音/空输入的
+  一致性表、语言 auto/强制 hint 行为、已知 `gold`→`code`、N150 C++ vs Go 性能差距与原因。
+- 本机复核摘要：zh/ja/ko/yue fp32=int8；en int8 `code` vs fp32 `gold`；2 s 两模型 `开饭时间`，
+  强制 `zh` 仅 fp32 得 `开饭时间早`；13.6 s 三路 66 rune 一致；42 s int8 分段 5 段、198 rune
+  =3× 文案一致（VmHWM 2975.8 MB）；int8 默认=SIMD；数字静音原始 `Recognizer` 输出 `그`/ko
+  （`EMO_UNKNOWN`），`LongTranscriber` 全静音返回空文本；空/过短音频显式报错。
+- N150 参照（lead 实测）：C++ 2 s 0.154 s / 13.6 s 0.929 s；Go 2 s 0.979 s / 13.6 s 6.141 s
+  （约慢 6.4×/6.6×）；差距主因是 MatMulInteger 内核（AVX2 4×16 vs C++/ORT；N150 有 AVX-VNNI
+  但 Go archsimd 当前不可用）；纯 Go 约束下已接近上限，不再重构内核。
+- 本轮未改性能代码、未改 `cmd/`、未操作 N150、未 commit；仅更新 README.md / PERF.md / 新增 QA.md。

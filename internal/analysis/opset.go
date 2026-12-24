@@ -213,20 +213,20 @@ var opsetMinVersion = map[string]int64{
 // 各 Reduce 算子的 axes 从属性迁移到输入的 opset 版本。
 // ReduceSum 在 13 迁移，其余 Reduce 在 18 迁移（ReduceMax 另有 12/20 的版本修订，但不影响此处阈值）。
 const (
-	reduceSumAxesInputSince   = 13
-	reduceOtherAxesInputSince = 18
-	squeezeAxesInputSince     = 13
-	padInputsSince            = 11
-	padAxesInputSince         = 18
-	sliceInputsSince          = 10
-	splitInputsSince          = 13
-	splitNumOutputsSince      = 18
-	resizeInputsSince         = 11
-	resizeNewAttrsSince       = 18
+	reduceSumAxesInputSince       = 13
+	reduceOtherAxesInputSince     = 18
+	squeezeAxesInputSince         = 13
+	padInputsSince                = 11
+	padAxesInputSince             = 18
+	sliceInputsSince              = 10
+	splitInputsSince              = 13
+	splitNumOutputsSince          = 18
+	resizeInputsSince             = 11
+	resizeNewAttrsSince           = 18
 	resizeHalfPixelSymmetricSince = 19
-	clipInputsSince           = 11
-	topkInputsSince           = 10
-	reshapeAllowZeroSince     = 14
+	clipInputsSince               = 11
+	topkInputsSince               = 10
+	reshapeAllowZeroSince         = 14
 )
 
 // isReduceOp 判断是否为 ONNX 默认域 Reduce 家族（不含 ReduceSum，后者阈值不同）。
@@ -543,6 +543,24 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 					conflict("Split num_outputs must be positive")
 				} else if len(node.Outputs) > 0 && int64(len(node.Outputs)) != n {
 					conflict(fmt.Sprintf("Split num_outputs=%d does not match %d declared outputs", n, len(node.Outputs)))
+				}
+			}
+		}
+
+	case node.OpType == "ScatterElements", node.OpType == "ScatterND":
+		if hasAttr("reduction") {
+			if version > 0 && version < 16 {
+				conflict(fmt.Sprintf("%s opset %d has no 'reduction' attribute (added in opset 16)", node.OpType, version))
+			} else {
+				r := node.GetAttrString("reduction", "none")
+				switch r {
+				case "none", "add", "mul":
+				case "min", "max":
+					if version > 0 && version < 18 {
+						conflict(fmt.Sprintf("%s reduction=%q requires opset >= 18", node.OpType, r))
+					}
+				default:
+					conflict(fmt.Sprintf("%s has invalid reduction %q", node.OpType, r))
 				}
 			}
 		}

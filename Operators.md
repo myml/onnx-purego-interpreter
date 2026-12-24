@@ -122,7 +122,7 @@
 | GlobalAveragePool | ✅ | ✅ | f32 f64 | |
 | GlobalMaxPool | ✅ | ✅ | f32 | |
 | MaxPool | ✅ | ✅ | f32 f64 | 2×2s2 / 3×3s2 快速路径 |
-| Upsample | ✅ | ✅ | f32 | opset ≤ 9，nearest 模式 |
+| Upsample | ✅ | ✅ | f32 | opset ≤ 9，nearest 模式；与 Resize 共享路径改 asymmetric+floor（scale=2 不变、小数 scale 更正确）；测试 `resize_nearest_test.go` |
 | GlobalLpPool | ❌ | | | |
 | LpPool | ❌ | | | |
 | MaxUnpool | ❌ | | | |
@@ -169,8 +169,8 @@
 | GatherND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
 | NonZero | ✅ | ✅ | f32 i64 u8 | 输出：i64 |
 | Pad | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | constant / reflect / edge；支持负 pads（裁剪）及裁剪 + padding 组合；opset 18 `axes`（第 4 输入）已支持（旧版本忽略）；`constant_value`（第 3 输入）支持 f32/f64/int32/int64/uint8/int8 并保持 dtype（int64 大值、float64 精度不丢），可与 opset 18 axes 组合；已修复负 pads 下溢 panic；测试 `internal/ops/pad_negative_test.go`、`internal/ops/pad_constant_test.go` |
-| ScatterElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
-| ScatterND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i64 |
+| ScatterElements | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i32/i64；reduction 版本/取值校验（v<16 携带属性报错；v16/17 none/add/mul；v18 min/max；非法值报错）；负索引、越界/rank/axis/updates shape/dtype 校验；测试 `scatter_validation_test.go` |
+| ScatterND | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 索引类型：i32/i64；接 reduction 版本/取值校验（v<16 携带属性报错；v16/17 none/add/mul；v18 min/max；非法值报错）；测试 `scatter_validation_test.go` |
 | Slice | ✅ | ✅ | f32 f64 i32 i64 u8 i8 | 支持负索引 |
 | TopK | ✅ | ✅ | f32 | largest / smallest |
 | Unique | ✅ | | f32 | 4 个输出（values、indices、inverse、counts） |
@@ -248,7 +248,7 @@
 | 算子 | Go | Test | 类型 | 备注 |
 |---|---|---|---|---|
 | GridSample | ✅ | ✅ | f32 | bilinear / nearest，align_corners |
-| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、`exclude_outside=1`（v11+，v10 忽略）、`tf_crop_and_resize` + `roi`（v11+；v10 报错；roi 支持 f32/f64，输入 X 仍 f32；`extrapolation_value`；与 axes / keep_aspect_ratio_policy / antialias / exclude_outside 等组合，常规组合数值对齐 ORT；越界按 ONNX 参考，测试注释记录 ORT 对部分 extrapolation 组合有差异）、`half_pixel_symmetric`（Resize-19；v18 及更早显式版本报错，analysis 为版本冲突；与 stretch / keep_aspect_ratio / scales / axes / nearest / linear / cubic / antialias / exclude_outside / tf_crop 组合，数值对齐 ORT/Reference）、非 4D 可分离插值、v10/11/17/18/19 版本边界与未支持模式显式报错已支持；`half_pixel_symmetric` 不再产生 warning；nearest tie 规则等仍待补齐；测试 `resize18_test.go` |
+| Resize | ✅ | ✅ | f32 | nearest / linear / cubic，coord_transform；opset 18 的 `axes`、`keep_aspect_ratio_policy`（stretch / not_larger / not_smaller）、`antialias`（linear / cubic）、`exclude_outside=1`（v11+，v10 忽略）、`tf_crop_and_resize` + `roi`（v11+；v10 报错；roi 支持 f32/f64，输入 X 仍 f32；`extrapolation_value`；与 axes / keep_aspect_ratio_policy / antialias / exclude_outside 等组合，常规组合数值对齐 ORT；越界按 ONNX 参考，测试注释记录 ORT 对部分 extrapolation 组合有差异）、`half_pixel_symmetric`（Resize-19；v18 及更早显式版本报错，analysis 为版本冲突；与 stretch / keep_aspect_ratio / scales / axes / nearest / linear / cubic / antialias / exclude_outside / tf_crop 组合，数值对齐 ORT/Reference）、非 4D 可分离插值、v10/11/17/18/19 版本边界与未支持模式显式报错已支持；`half_pixel_symmetric` 不再产生 warning；nearest_mode tie 规则已补齐（`round_prefer_floor` 默认 frac==0.5 取小、`round_prefer_ceil` 取大、`floor`/`ceil`、未知模式报错）；Resize-10 无 `nearest_mode`、nearest 等价 floor/asymmetric、忽略 v10 `nearest_mode` 属性；Upsample-9 共享路径改 asymmetric+floor（scale=2 不变、小数 scale 更正确）；测试 `resize18_test.go`、`resize_nearest_test.go` |
 | AffineGrid | ❌ | | | |
 | ImageDecoder | ❌ | | | |
 
