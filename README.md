@@ -20,6 +20,17 @@
 > 不适合中大规模模型推理，也不适合对高吞吐、低延迟有要求的实际生产场景；<br>
 > 本库不以替代 ONNX Runtime 为目标。
 
+## 最新状态（2026-12-24 第十五阶段）
+
+> 以下历史段落（包括第十四阶段“未切生产”）均为当时记录；当前生产端口已按用户要求切到纯 Go 试运行，最新以本块与 [CHANGELOG](docs/CHANGELOG.zh-CN.md) 为准。
+
+- **内存规划（第 1 项，已落地）**：`internal/lowering/plan.go` 新增 `Instruction.ReleaseSlots` 与 `computeReleaseSlots`；`onnx/run_compiled.go` 在每条指令执行完后清空“最后一次消费者”已用完的输入槽位引用（图输出、初始化权重、子图捕获值受保护），让 Go GC 提前回收中间张量；测试 `internal/lowering/release_test.go`。效果：本地三句文本探针峰值 **3.15GB→1.63GB**、GC 后存活堆 **1.78GB→0.64GB**；N150 单跑三句 maxrss **3012MB→1465MB**（约 −51%）；生产完整测试峰值 RSS **5.88GB→2.533GB**；耗时基本不变/略好，音频与优化前 **bit-identical**。
+- **细粒度并行（第 2 项，已落地）**：`internal/ops/gemm_f32_simd_amd64.go` 的 `conv1dF32FusedTapGemm` 在直接输出路径按输出列切 2–4 块（按 5 行组数与 worker 数选择），保留 5x16 内核；本机 v00 ABBA 中位 **384.9ms→356.8ms（约 −7%）**；N150 harness v00 **1.221–1.229s**（上一版 1.257s）、短句 **0.311s**；数值 bit-identical、maxAbs 仍 3.69921e-6。持久线程池仍无收益，不引入。
+- **生产端口切纯 Go（用户要求试运行）**：`wyoming-bridge.service` 已改为 `/opt/light-tts/wyoming-bridge-purego/wyoming-bridge-simd -listen 0.0.0.0:10300 -ui-listen 0.0.0.0:7860 -tts-backend=go -asr-backend=go -asr-model=int8 ...`；Python `funasr-openai`/`melo-tts-api` 保留运行以便回滚；备份 `/root/n150-backup-go-cutover/`。最新 SIMD SHA **`8a92b7f9…7276e2`**、default `cf64cc74…3c736`。
+- **OOM 事件与修复**：15:01:14 生产纯 Go bridge 被 OOM killer 杀（峰值 6.4GB、CPU 3min9s，systemd 自动重启；页面卡死是 N150 swap/负载）。根因：长文本（三个短句合计约 17.25s 音频、N150 约 23.4s）本身需求大 + 之前 42s ASR/多轮 TTS 验证把高水位推到 5.88GB + 生产 unit 当时没有内存上限。已加 `Environment=GOMEMLIMIT=3GiB`、`Environment=GOMAXPROCS=4`；探针证明不是泄漏（GC 后存活堆稳定 0.64GB，RSS 逐渐回落）；内存规划后单跑三句 maxrss 1465MB。
+- **生产端口最新验证（第 15 阶段，2026-12-24）**：TTS `。` **0.316s**、v00 **1.279s**（RTF≈1.25，仍约 1.25x 实时）、流式 **1.389s**；ASR 2s **0.781s**、13.6s **4.939s**、42s **14.475s**（RTF≈0.35–0.39），文本全匹配、FAILURES 0；峰值 RSS **2.533GB**；页面 7860 与 Wyoming 10300 正常、三服务 active；**未回滚 Python**。**TTS 仍不实时、ASR 五语种文本差异仍在，正式 go/no-go 结论仍维持 no-go；当前为按用户要求的生产端口试运行，回滚备份保留。**
+- 测试：默认+SIMD 全量 `go test ./...` exit 0（STT 25.50s / 9.62s）；`go vet ./...`、`go build ./...`、`git diff --check` 通过；新增 `release_test.go`；`tts-e2e` 与 ORT maxAbs 仍 3.69921e-6、与优化前 Go bit-identical。
+
 ## 最新状态（2026-12-24 第十四阶段）
 
 > 以下历史段落中的“最新”“B 方案已到上限”等为当时记录；当前最新以本块与 [CHANGELOG](docs/CHANGELOG.zh-CN.md) 为准。

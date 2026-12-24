@@ -3150,6 +3150,44 @@ func conv1dF32FusedTapGemm(
 		// 它在 OC<1024 时只开 1 个 worker，TTS 的 OC 通常 ≤768）。
 		groupSize := conv1dTapGroupSize(OC, maxWorkers)
 		nGroups := (OC + groupSize - 1) / groupSize
+		// 细粒度并行：5 行组在 OC=16/32/64/128 等情况下与 4 worker 不整除，
+		// 尾组/波次不均会浪费核。直接输出路径下再按输出列切 2–4 块，保留 5x16
+		// 内核的效率，同时增加动态任务数量以改善负载均衡。
+		colChunks := 1
+		if maxWorkers > 1 && paddedN == outL && outL >= 32 {
+			switch {
+			case nGroups < 2*maxWorkers:
+				colChunks = 4
+			case nGroups%maxWorkers != 0:
+				colChunks = 2
+			}
+		}
+		if colChunks > 1 {
+			colChunk := ((outL+colChunks-1)/colChunks + 3) &^ 3
+			if colChunk < 4 {
+				colChunk = 4
+			}
+			nCol := (outL + colChunk - 1) / colChunk
+			nTasks := nGroups * nCol
+			forEachIndexParallel(nTasks, maxWorkers, func(t int) {
+				gi := t / nCol
+				ci := t % nCol
+				i0 := gi * groupSize
+				rows := min(groupSize, OC-i0)
+				jLo := ci * colChunk
+				jHi := min(jLo+colChunk, outL)
+				if jLo >= jHi {
+					return
+				}
+				wGroup := wData[i0*C*K:]
+				var biasGroup []float32
+				if biasData != nil {
+					biasGroup = biasData[i0:]
+				}
+				conv1dTapRowsF32(xp, wGroup, oSlice[i0*outL:], biasGroup, rows, C, K, dilation, xpStride, outL, jLo, jHi)
+			})
+			continue
+		}
 		forEachIndexParallel(nGroups, maxWorkers, func(gi int) {
 			i0 := gi * groupSize
 			rows := min(groupSize, OC-i0)

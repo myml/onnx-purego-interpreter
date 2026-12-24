@@ -162,6 +162,13 @@ func (s *Session) executeCompiledInstructions(plan *lowering.Plan, slots []tenso
 				slots[slot] = outputs[i]
 			}
 		}
+		// 内存规划：最后一个消费者执行完后释放输入槽位引用，让 Go GC 能提前
+		// 回收中间张量；保护图输出/初始化/子图捕获由 lowering 保证。
+		for _, slot := range inst.ReleaseSlots {
+			if slot >= 0 {
+				slots[slot] = nil
+			}
+		}
 	}
 	return nil
 }

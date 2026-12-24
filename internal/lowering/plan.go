@@ -18,9 +18,12 @@ type Instruction struct {
 	NumInputs   int
 	NumOutputs  int
 	IsView      bool
-	IfControl   *IfControl
-	LoopControl *LoopControl
-	ScanControl *ScanControl
+	// ReleaseSlots 是在本指令执行完后、不再被后续指令/图输出/捕获使用的输入槽位；
+	// 运行时把这些槽位清空，让 Go GC 能提前回收中间张量（内存规划的最小安全版）。
+	ReleaseSlots []int16
+	IfControl    *IfControl
+	LoopControl  *LoopControl
+	ScanControl  *ScanControl
 }
 
 type CaptureEntry struct {
@@ -41,14 +44,15 @@ type IfControl struct {
 
 // LoopControl holds compiled subgraph for ONNX Loop node.
 // Loop(M, cond, v_initial...) → outputs
-//   body subgraph: (i, cond, v_prev...) → (cond_out, v_next..., scan_out...)
+//
+//	body subgraph: (i, cond, v_prev...) → (cond_out, v_next..., scan_out...)
 type LoopControl struct {
 	Body *CompiledSubgraph
 }
 
 // ScanControl holds compiled subgraph for ONNX Scan node.
 type ScanControl struct {
-	Body       *CompiledSubgraph
+	Body          *CompiledSubgraph
 	NumScanInputs int
 }
 
@@ -187,7 +191,7 @@ func Compile(g *ir.Graph, order []*ir.Node, reg *ops.Registry, inits map[string]
 		outputSlots = append(outputSlots, OutputEntry{Name: out.Name, Slot: slot})
 	}
 
-	return &Plan{
+	plan := &Plan{
 		Instructions: instructions,
 		SlotCount:    nextSlot,
 		InputSlotMap: inputSlotMap,
@@ -196,7 +200,92 @@ func Compile(g *ir.Graph, order []*ir.Node, reg *ops.Registry, inits map[string]
 		InputSlots:   inputSlots,
 		OutputSlots:  outputSlots,
 		MaxInputs:    maxInputs,
-	}, nil
+	}
+	computeReleaseSlots(plan, nameToSlot)
+	return plan, nil
+}
+
+// computeReleaseSlots 为每条指令计算“最后使用后可释放”的输入槽位。
+// 图输出、初始化权重、子图捕获值永远保护；与当前指令输出同槽位的值也保护。
+func computeReleaseSlots(plan *Plan, nameToSlot map[string]int) {
+	n := plan.SlotCount
+	protected := make([]bool, n)
+	for _, init := range plan.InitSlots {
+		if init.Slot >= 0 && init.Slot < n {
+			protected[init.Slot] = true
+		}
+	}
+	for _, out := range plan.OutputSlots {
+		if out.Slot >= 0 && out.Slot < n {
+			protected[out.Slot] = true
+		}
+	}
+	for i := range plan.Instructions {
+		protectControlCaptures(&plan.Instructions[i], nameToSlot, protected)
+	}
+
+	useCount := make([]int, n)
+	for i := range plan.Instructions {
+		for _, slot := range plan.Instructions[i].InputSlots {
+			if slot >= 0 && int(slot) < n {
+				useCount[slot]++
+			}
+		}
+	}
+	for i := range plan.Instructions {
+		inst := &plan.Instructions[i]
+		var releases []int16
+		for _, slot := range inst.InputSlots {
+			if slot < 0 || int(slot) >= n {
+				continue
+			}
+			useCount[slot]--
+			if useCount[slot] != 0 || protected[slot] || slotIn(inst.OutputSlots, slot) {
+				continue
+			}
+			releases = append(releases, slot)
+		}
+		inst.ReleaseSlots = releases
+	}
+}
+
+func slotIn(slots []int16, want int16) bool {
+	for _, s := range slots {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func protectControlCaptures(inst *Instruction, nameToSlot map[string]int, protected []bool) {
+	if inst == nil {
+		return
+	}
+	if inst.IfControl != nil {
+		protectSubgraphCaptures(inst.IfControl.Then, nameToSlot, protected)
+		protectSubgraphCaptures(inst.IfControl.Else, nameToSlot, protected)
+	}
+	if inst.LoopControl != nil {
+		protectSubgraphCaptures(inst.LoopControl.Body, nameToSlot, protected)
+	}
+	if inst.ScanControl != nil {
+		protectSubgraphCaptures(inst.ScanControl.Body, nameToSlot, protected)
+	}
+}
+
+func protectSubgraphCaptures(sg *CompiledSubgraph, nameToSlot map[string]int, protected []bool) {
+	if sg == nil || sg.Plan == nil {
+		return
+	}
+	for _, cap := range sg.Captures {
+		if slot, ok := nameToSlot[cap.Name]; ok && slot >= 0 && slot < len(protected) {
+			protected[slot] = true
+		}
+	}
+	for i := range sg.Plan.Instructions {
+		protectControlCaptures(&sg.Plan.Instructions[i], nameToSlot, protected)
+	}
 }
 
 func compileIfControl(node *ir.Node, reg *ops.Registry) (*IfControl, error) {

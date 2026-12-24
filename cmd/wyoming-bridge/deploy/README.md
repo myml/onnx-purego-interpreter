@@ -1,4 +1,4 @@
-# N150 部署清单（非生产预览已完成；未切生产）
+# N150 部署清单（生产端口已切纯 Go 试运行；Python 保留回滚）
 
 本目录是 `cmd/wyoming-bridge` 的 **N150 落地准备材料**：systemd 示例、Go 构建/并排安装说明、
 模型目录规划、并行验证/切换/回滚步骤。
@@ -8,6 +8,8 @@
 > 生产 unit/端口/settings，未切生产**。预览结果见 §5.1。生产切换前仍需评估性能/验收。
 
 > **最新（2026-12-24 第十四阶段）**：新 SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d` 完成非生产预览（11300/17860、独立 settings、`GOMEMLIMIT=3GiB GOMAXPROCS=4`；已停止）：TTS `。` **0.317s**、v00 **1.257s（RTF≈1.23，仍约 1.2x 实时）**、流式 **1.379s**；ASR 2s **0.825s**、13.6s **5.550s**、42s **18.266s**（RTF≈0.41–0.44），文本全匹配、FAILURES 0、峰值 RSS 3.361GB；生产 10300/7860、三服务、settings 未变；未切生产；TTS no-go、ASR 当前 no-go 维持。上一版 `4eee82f6…`（第十三阶段前）TTS 0.424/1.317/1.446s、ASR 0.903/5.823/19.298s。本轮修复默认未启用 Profiler 的逐节点 `ReadMemStats` 开销（见 CHANGELOG/MODEL）；本机 `tts-e2e` 419.0ms、短句 120.9–128.8ms；与优化前 bit-identical。此前“B 已到上限”为当时结论，已修正；仍不做 INT8/量化/汇编（用户选 B）。
+
+> **最新（2026-12-24 第十五阶段）**：生产端口 10300/7860 已按用户要求切到纯 Go（SIMD `8a92b7f9…7276e2`、default `cf64cc74…3c736`），Python 两服务保留运行作回滚；unit 已加 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`；备份 `/root/n150-backup-go-cutover/`。15:01 曾因峰值 6.4GB 被 OOM 杀（systemd 自动重启，见 CHANGELOG）；之后落地内存规划（最后使用释放槽位）与 conv 列块并行：N150 三句单跑 maxrss 3012→1465MB、生产完整测试峰值 RSS 5.88→2.533GB；生产复测 TTS 0.316/1.279/1.389s（v00 RTF≈1.25，不写已实时）、ASR 0.781/4.939/14.475s、文本全匹配 FAILURES 0、页面 7860/10300 正常。正式 TTS no-go、ASR no-go 结论维持；当前为试运行，未回滚 Python。覆盖运行中二进制须上传 `.new` 后 `mv`，直接覆盖会 ETXTBSY。
 
 ## 1. N150 只读核查事实（2026-12-24，供决策）
 

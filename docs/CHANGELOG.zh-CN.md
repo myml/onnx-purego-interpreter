@@ -4,6 +4,16 @@
 
 > 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms；第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限、安全小优化预期 <1–2%；N150 最新仍 `4eee82f6…`，v00 1.317s、仍约 1.3x 实时，不要写已实时；不做 INT8/量化/汇编）、剩余非 same-shape binary（2.6ms/0.6% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
 
+## 2026-12-24（第十五阶段：内存规划释放槽位、列块细粒度并行、生产端口切纯 Go 试运行）
+
+- **内存规划（第 1 项）**：`internal/lowering/plan.go` 增 `Instruction.ReleaseSlots`/`computeReleaseSlots`（图输出、初始化权重、子图捕获保护）；`onnx/run_compiled.go` 指令执行完后清空最后使用的输入槽位；新增 `internal/lowering/release_test.go`。本地三句探针峰值 3.15GB→1.63GB、存活堆 1.78GB→0.64GB；N150 单跑三句 maxrss 3012MB→1465MB（−51%）；生产完整测试峰值 RSS 5.88GB→2.533GB；音频 bit-identical、maxAbs 不变。耗时基本不变。
+- **细粒度并行（第 2 项）**：`internal/ops/gemm_f32_simd_amd64.go` 的 `conv1dF32FusedTapGemm` 直接输出路径按输出列切 2–4 块（按组数/worker 选择），保留 5x16 内核；本机 v00 ABBA 中位 384.9ms→356.8ms（约 −7%）；N150 harness v00 1.221–1.229s、短句 0.311s；bit-identical。持久线程池无收益，未引入。
+- **生产端口切纯 Go（用户要求试运行）**：`wyoming-bridge.service` 改用 `/opt/light-tts/wyoming-bridge-purego/wyoming-bridge-simd`，`-tts-backend=go -asr-backend=go -asr-model=int8`，端口 10300/7860；Python 两服务保留、备份 `/root/n150-backup-go-cutover/`；最新 SIMD `8a92b7f9…7276e2`、default `cf64cc74…3c736`。覆盖运行中二进制需上传 `.new` 后原子 mv（直接覆盖会 ETXTBSY）。
+- **OOM 事件**：15:01:14 bridge 被 OOM 杀（峰值 6.4GB、CPU 3min9s、systemd 重启）。根因：三个短句合计 17.25s 音频/23.4s N150 本身重 + 之前 42s ASR/多轮 TTS 验证高水位 5.88GB + unit 无内存上限。加 `GOMEMLIMIT=3GiB`、`GOMAXPROCS=4`；探针证明无泄漏；内存规划后单跑三句 maxrss 1465MB。
+- **生产验证**：TTS 0.316/1.279/1.389s（v00 RTF≈1.25，不写已实时）；ASR 0.781/4.939/14.475s；文本全匹配、FAILURES 0、峰值 RSS 2.533GB；三服务 active、页面正常。TTS no-go、ASR 当前 no-go 的正式结论维持；当前为试运行，未回滚 Python。
+- **测试**：默认+SIMD 全量 exit 0（STT 25.50s/9.62s）；`go vet`/`go build`/`git diff --check` 通过。
+
+
 ## 2026-12-24（第十四阶段：移除默认未启用 Profiler 的逐节点 MemStats 开销）
 
 - **问题（N150 profile 实测）**：`NewSessionWithOptions` 总是把未启用的 `Profiler` 注册到观察者列表，`runCompiled` 固定 `observe=true`，导致每个节点两次 `getAllocBytes()` → `runtime.ReadMemStats`；N150 3 次 TTS 合计约 0.25s CPU、占 profile 1.87%，约 6% 单次时间；实际推理未启用任何 profiler。

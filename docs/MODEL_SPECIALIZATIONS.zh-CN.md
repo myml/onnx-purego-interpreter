@@ -14,6 +14,12 @@
 
 > 说明：本列表只记录**已落地/已存在**的能力。旧的 im2col 直写 packed B / strided tap 实验已移除；当前已落地的是 tap 融合 conv1d（含 TTS 第六阶段 1×1 conv 接入 tap、第七阶段 5x16/自适应 5 行分组/K=1 专用内核/K 3-tap 展开、第八阶段 bias 融合/3 行尾/K 循环展开、**第九阶段（部分落地）K=5 展开/bias 广播 low-high 合并**、**第十一阶段图优化 ConstantOfShape/Exp 常量折叠、第十二阶段 B 方案同类型 Cast/单输入 Concat 清理 + Pad 并行**；**第十三阶段 B 扩展失败实验（worker 池、K=11/7 全展开）未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限；HEAD `a57ed14`**）与 ASR `ctc_lo` 列块流水/1 行尾部 SIMD（见下表）。[README](../README.md) 中未合入的实验（如 `/sdp` 剪枝、PGO、`GOAMD64=v3`、**binary/小 OC ConvTranspose 并行（未合入；Pad 并行已在第十二阶段落地）**、**TTS 变体 A/B/C/D/E（当前默认最优，不改默认/不为 N150 特化）**、非 same-shape binary 并行（实测 2.6ms/0.6% 未改）、共享 bias 广播已做（`289a271`；剩余 A 广播受寄存器限制）、**B 扩展 worker 池/K=11/7 全展开（未达保留阈值、已全部回滚）**、INT8/汇编未选（用户选 B；唯一 2x 路径为 decoder INT8 W8A8，质量风险高）、低 OC 列拆分、6x16/2x32/4x32、binaryOp/Cast 分配优化）不在此列为已落地。当前生产仍为 HTTP 后端，**未切生产**；与现网 Python/sherpa 对比更快；**`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）**；**N150 五语种回归 3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go。
 
+## 0. 第十五阶段：内存规划与列块并行（通用运行时）
+
+- **内存规划**：`internal/lowering/plan.go` 的 `computeReleaseSlots` 按最后使用记录 `ReleaseSlots`；`onnx/run_compiled.go` 清空已用完槽位引用。保护图输出、初始化权重、If/Loop/Scan 子图捕获。无模型名分支；语义/数值不变（bit-identical）。证据：本地三句探针峰值 3.15GB→1.63GB/存活堆 0.64GB；N150 maxrss 3012→1465MB；生产测试 RSS 峰值 5.88GB→2.533GB。
+- **列块并行**：`internal/ops/gemm_f32_simd_amd64.go` 的 `conv1dF32FusedTapGemm` 在 `paddedN==outL` 且 `outL>=32` 时，按 5 行组数与 worker 数选 `colChunks=4`（组数<2×worker）或 `2`（组数不能整除 worker），任务 = 行组×列块，仍用 5x16 内核。仅影响并行切分，不改数值；本机 v00 ABBA 384.9→356.8ms（约 −7%）；N150 v00 1.221–1.229s、短句 0.311s。子图/非直接输出路径不变；持久线程池无收益不保留。
+- **生产运行**：`wyoming-bridge.service` 已按用户要求切纯 Go（`-tts-backend=go -asr-backend=go -asr-model=int8`），`GOMEMLIMIT=3GiB`/`GOMAXPROCS=4`；Python 保留回滚，备份 `/root/n150-backup-go-cutover/`。OOM 事件、根因与验证见 CHANGELOG/README；不是模型特化，不按名字分支。
+
 ## 0. 第十四阶段：运行时代码路径开销（非算子特化）
 
 - **位置/触发**：`onnx/observer.go`、`onnx/profiler.go`、`onnx/run_compiled.go`、`onnx/engine.go`；所有 ONNX Session 推理默认生效，无模型名/层名分支。
