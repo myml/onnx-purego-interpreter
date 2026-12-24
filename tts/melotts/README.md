@@ -246,8 +246,8 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
     maxAbs 仍 v00 3.69921e-6 / `。` 7.74e-8 / `a。` 7.31e-8；本机最新测 `/tmp/tts-v00-s9k5`
     **455ms**、`-s9bm` **487ms**、`-s9pad` **450ms**（host 波动；上阶段 450–483ms），**无明确可复现
     提升**；N150 最新 v00 **1.411s**（上一版 1.444s，约 −2.3%，含轮次噪声）；**K5 展开/广播合并
-    在本机与 N150 仅 0–2% 级，未显著改变 RTF**。**Pad 并行实验（`padDenseWithMode` 并行、
-    `pad_parallel_test.go`）因 subagent 失败未验证，已从工作树恢复/未合入，不要写已落地**；
+    在本机与 N150 仅 0–2% 级，未显著改变 RTF**。**Pad 并行实验曾因 subagent 失败未验证/未合入（第九阶段历史状态）；
+    该能力已在第十二阶段 B 方案验证并落地（`padDenseWithMode` 并行、`pad_parallel_test.go`，见上）。**
     `GOAMD64=v3`、窄尾、4 行、并行阈值 A/B 均无净收益（见下）。
   - **图优化 ConstantOfShape + Exp 常量折叠（第十一阶段，已落地；通用 ONNX、不按模型名）**：
     `internal/optimize/general.go` 将 `ConstantOfShape`、`Exp` 加入 `foldableOps`，`fold_constants`
