@@ -187,6 +187,28 @@ func TestFoldConstantsAdd(t *testing.T) {
 	}
 }
 
+func TestFoldConstantsConstantOfShapeAndExp(t *testing.T) {
+	cos := &ir.Node{OpType: "ConstantOfShape", Inputs: []string{"shape"}, Outputs: []string{"mask"}, Attrs: map[string]ir.AttrValue{}}
+	exp := &ir.Node{OpType: "Exp", Inputs: []string{"x"}, Outputs: []string{"e"}, Attrs: map[string]ir.AttrValue{}}
+	useMask := &ir.Node{OpType: "Relu", Inputs: []string{"mask"}, Outputs: []string{"y"}, Attrs: map[string]ir.AttrValue{}}
+	g := &ir.Graph{Nodes: []*ir.Node{cos, exp, useMask}, Initializers: map[string]*ir.Initializer{
+		"shape": {DType: ir.DataTypeInt64, Shape: ir.Shape{2}, Int64Data: []int64{2, 3}},
+		"x":     {DType: ir.DataTypeFloat, Shape: ir.Shape{1}, FloatData: []float32{1}},
+	}}
+	foldConstants(g)
+	if len(g.Nodes) != 1 {
+		t.Fatalf("ConstantOfShape/Exp not folded: %#v", g.Nodes)
+	}
+	mask := g.Initializers["mask"]
+	if mask == nil || mask.DType != ir.DataTypeFloat || len(mask.Shape) != 2 || mask.Shape[0] != 2 || mask.Shape[1] != 3 || len(mask.FloatData) != 6 {
+		t.Fatalf("folded mask=%#v", mask)
+	}
+	e := g.Initializers["e"]
+	if e == nil || len(e.FloatData) != 1 || e.FloatData[0] < 2.71828 || e.FloatData[0] > 2.71829 {
+		t.Fatalf("folded exp=%#v", e)
+	}
+}
+
 func TestSimplifyTransposesPreservesGraphOutputName(t *testing.T) {
 	// グラフ出力を生成する恒等 Transpose は除去しない(出力名が変わるため)
 	t1 := &ir.Node{OpType: "Transpose", Inputs: []string{"x"}, Outputs: []string{"y"}, Attrs: map[string]ir.AttrValue{"perm": ir.AttrInts{Value: []int64{0, 1}}}}

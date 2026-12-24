@@ -17,6 +17,9 @@ var foldableOps = map[string]bool{
 	"Cast": true, "Reshape": true, "Transpose": true,
 	"Squeeze": true, "Unsqueeze": true, "Flatten": true,
 	"Concat": true, "Shape": true, "Gather": true, "Slice": true,
+	// ConstantOfShape 的 shape 输入若已是常量，则可直接物化为常量（TTS 图中有大量
+	// 常量形状掩码）；Exp 仅用于纯常量子图，避免把动态激活误折叠。
+	"ConstantOfShape": true, "Exp": true,
 }
 
 // foldConstants evaluates small, side-effect-free constant subgraphs using the
