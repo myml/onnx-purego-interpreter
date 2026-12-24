@@ -2,7 +2,24 @@
 
 本文件记录 [github.com/myml/onnx-purego-interpreter](https://github.com/myml/onnx-purego-interpreter)（分支 `feat/opset18`）相对上游 [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter) 的文档与能力变更。
 
-> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms，N150 v00 1.317s、仍约 1.3x 实时，不要写已实时；B 剩余可叠加 <3–5%，不做 INT8/汇编）、剩余非 same-shape binary（<1% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
+> 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms；第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限、安全小优化预期 <1–2%；N150 最新仍 `4eee82f6…`，v00 1.317s、仍约 1.3x 实时，不要写已实时；不做 INT8/量化/汇编）、剩余非 same-shape binary（2.6ms/0.6% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
+
+## 2026-12-24（第十三阶段收尾：B 扩展失败实验已回滚；无新代码/新二进制；B 方案到上限）
+
+### B 扩展实测（未保留；已全部回滚；无新代码/新二进制；HEAD `a57ed14`）
+
+用户选 B 后，本轮两项 B 扩展实测均未达保留阈值、已全部回滚；当前 HEAD `a57ed14`（写文档前工作树干净；本轮仅文档变更），**没有新代码/新二进制**，**最新 N150 仍是 SIMD `4eee82f6…5defed`**（TTS v00 1.317s、RTF≈1.29、短句 0.424s、流式 1.446s；ASR 0.903/5.823/19.298s；未切生产）。
+
+- **可复用 worker 池（临时实现，已回滚）**：当前 TTS v00 profile wall **428.96ms**、CPU **1.02s**、平均约 **2.38 核**（宿主有其他负载；安静时 2.57–2.7，N150 2.74）；`conv1dTap5x16F32` 60.78% flat/72.55% cum、Load 7.84%、memmove/Store 3.92%、microKernel4x16 2.94%、Pad 闭包 2.94%、futex 1.96%、schedule/goexit0 2.94%、scheduler/goroutine 相关约 3–5%。池化 ABBA：v00 6 次 baseline **405.49/405.74/380.75/380.77/386.58/383.20，中位 384.9ms**；池化 **394.48/411.31/362.23/400.39/389.89/373.76，中位 392.2ms（慢约 1.9%，未达 ≥3%）**；短句中位 142.2→136.1ms 但含 201.9ms 离群；完整日志 v00 **403.16→419.31ms 未更快**。结论：goroutine 创建不是主要成本，channel 唤醒/WaitGroup/原子调度抵消收益，**不采用**。
+- **K=11/7 完全展开（未改代码）**：当前 5x16 通用分支已是 5-tap→3-tap→1-tap 展开（K=5→5、K=7→5+2、K=11→5+5+1；K=3 专用全展开）；微基准 K=11 当前 3916–3974ns vs 全展开 3871–3920ns（0.5–1.5%），K=7 2623–2631 vs 2556–2572ns（2.5%）；按 FLOPs 加权整体 v00 预计 **<1%**，且增加 icache 压力，**不采用**；4-tap 不如现有 5-tap，K=5 已是单次 5-tap。
+- **B 扩展上限**：当前 v00 本机 **385–405ms**（完整日志 403.16ms）、短句 **138.81ms**、`a。` **156.41ms**；默认 v00 **3.842s**；maxAbs 不变 **3.69921e-6 / 7.74162e-8 / 7.31088e-8**。剩余：5x16 72.6% cum、Load 7.8%、Store/memmove 各 3.9%、scheduler 3–5%、Pad 闭包 2.9%；在“不做 INT8/量化、不写汇编、不改模型/音质、5x16 已用 13/16 YMM”约束下，继续安全小优化预期 **<1–2%**；**B 方案已到上限**。已排除/无收益：worker 池、K=11/7 全展开、非 same-shape binary（2.6ms/0.6%）、bias 广播（已做）、Pad 并行（已提交约 2%）、5x16/4 行/窄尾/阈值/GOAMD64、K=5（已做）、PGO、SDP 裁剪。
+- **维持**：TTS no-go、ASR 当前 no-go 切生产；生产仍 Python；未切。若再明显提速只能 A（INT8+VNNI/汇编，质量风险，用户未选）或 C++/ORT；用户当前选择 B，故停在 B 上限。
+- **N150**：本轮无新 N150 预览、无新二进制；最新仍 SIMD `4eee82f6…5defed`：TTS `。` 0.424s、v00 **1.317s**（RTF≈1.29，仍约 1.3x 实时，不要写已实时）、流式 1.446s；ASR 2s 0.903s（RTF 0.452）、13.6s 5.823s（0.428）、42s 19.298s（0.459）；RSS 1.971/2.405/3.083/3.366GB；无 OOM；预览已停止、生产 10300/7860/三服务/settings 未变；未切生产。旧阶段数值保留为历史并标注。
+
+### 测试与文档（第十三阶段）
+
+- 本轮仅文档变更，无代码/测试变更（HEAD `a57ed14`）；第十二阶段测试结果仍为最新：默认全量 exit 0（STT 约 **26.53s**）、`GOEXPERIMENT=simd` 全量 exit 0（STT 约 **9.25s**）、`go vet`/`go build`/`git diff --check` 通过；`noop_cast_test.go`、`pad_parallel_test.go` 为第十二阶段既有测试。
+- 文档同步：`README.md`、`tts/melotts/README.md`、`docs/MODEL_SPECIALIZATIONS.zh-CN.md`、本 CHANGELOG（B 扩展失败实验、B 上限、当前 profile、N150 仍 4eee、无新代码/新二进制）；`cmd/wyoming-bridge/deploy/README.md` 同步简要说明。未改源码/`stt/sensevoice`/`Operators.md`/`docs/TTS_GRAPH_ANALYSIS.zh-CN.md`；未 commit。
 
 ## 2026-12-24（第十二阶段收尾：B 方案低风险优化、N150 第十二阶段预览）
 
