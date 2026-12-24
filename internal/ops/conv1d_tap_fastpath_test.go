@@ -32,6 +32,11 @@ func conv1dTapTestCases() []conv1dTestCase {
 		{name: "tap_oc11", N: 1, C: 8, L: 40, OC: 11, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
 		{name: "tap_oc29", N: 1, C: 8, L: 40, OC: 29, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
 		{name: "tap_oc35", N: 1, C: 8, L: 40, OC: 35, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		{name: "tap_oc8_rem3", N: 1, C: 8, L: 40, OC: 8, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
+		{name: "tap_oc13_rem3", N: 1, C: 8, L: 40, OC: 13, K: 5, group: 1, stride: 1, dilation: 1, padLeft: 2, padRight: 2, bias: true},
+		{name: "tap_oc18_rem3_k7", N: 1, C: 8, L: 43, OC: 18, K: 7, group: 1, stride: 1, dilation: 1, padLeft: 3, padRight: 3, bias: true},
+		{name: "tap_nobias_k5", N: 1, C: 8, L: 40, OC: 8, K: 5, group: 1, stride: 1, dilation: 1, padLeft: 2, padRight: 2, bias: false},
+		{name: "tap_nobias_padded", N: 1, C: 8, L: 43, OC: 13, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: false},
 		// 并行 + 自适应分组：OC=16、workers=4 时 6 行只有 3 组，应回退 4 行组；
 		// OC=32 时 6 行有 6 组，走 6 行组 + 2 行尾。
 		{name: "tap_oc16_par4", N: 1, C: 16, L: 200, OC: 16, K: 11, group: 1, stride: 1, dilation: 1, padLeft: 5, padRight: 5, bias: true},
@@ -40,6 +45,9 @@ func conv1dTapTestCases() []conv1dTestCase {
 		{name: "tap_k1_nopad8", N: 1, C: 8, L: 40, OC: 16, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
 		{name: "tap_k1_nopad_tail", N: 1, C: 8, L: 43, OC: 6, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
 		{name: "tap_k1_nopad_batch", N: 2, C: 8, L: 40, OC: 20, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
+		{name: "tap_k1_oc8_rem3", N: 1, C: 8, L: 40, OC: 8, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
+		{name: "tap_k1_oc13_rem3_tail", N: 1, C: 8, L: 43, OC: 13, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: true},
+		{name: "tap_k1_nobias_tail", N: 1, C: 8, L: 43, OC: 8, K: 1, group: 1, stride: 1, dilation: 1, padLeft: 0, padRight: 0, bias: false},
 		// outL 非 8 的倍数：tap 融合的 padded scratch 列路径（含并行/负 pad/K=1）。
 		{name: "padded_large", N: 1, C: 16, L: 203, OC: 64, K: 3, group: 1, stride: 1, dilation: 1, padLeft: 1, padRight: 1, bias: true},
 		{name: "padded_dil", N: 1, C: 8, L: 131, OC: 20, K: 5, group: 1, stride: 1, dilation: 2, padLeft: 4, padRight: 2, bias: true},

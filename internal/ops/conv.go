@@ -295,6 +295,12 @@ func opConv(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
 }
 
 func opConvTranspose(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
+	// 校验 auto_pad/output_shape 并预处理 pads（独立实现见 convtranspose_validate.go）。
+	prepared, err := prepareConvTransposeNode(node, inputs)
+	if err != nil {
+		return nil, err
+	}
+	node = prepared
 	switch x := inputs[0].(type) {
 	case *tensor.Dense[float32]:
 		w := inputs[1].(*tensor.Dense[float32])

@@ -11,16 +11,26 @@ import (
 // ── Normalization extras ──
 
 func opGroupNormalization(node *ir.Node, inputs []tensor.Tensor) ([]tensor.Tensor, error) {
-	epsilon := float64(node.GetAttrFloat("epsilon", 1e-5))
-	numGroups := int(node.GetAttrInt("num_groups", 1))
-	switch x := inputs[0].(type) {
-	case *tensor.Dense[float32]:
-		scale := inputs[1].(*tensor.Dense[float32])
-		bias := inputs[2].(*tensor.Dense[float32])
-		return []tensor.Tensor{groupNormF32(x, scale, bias, numGroups, epsilon)}, nil
-	default:
-		return nil, fmt.Errorf("GroupNormalization: unsupported type %T", inputs[0])
+	x, scale, bias, numGroups, epsilon, err := validateGroupNormalization(node, inputs)
+	if err != nil {
+		return nil, err
 	}
+	// GroupNormalization-18 的 scale/bias 是 [num_groups]，而 groupNormF32 按通道下标读取；
+	// 将 [num_groups] 展开为 [C]（同组通道共享同一 scale/bias），opset 21 的 [C] 则直接使用。
+	C := x.Shape()[1]
+	if len(scale.Data()) == numGroups && numGroups != C {
+		chPerGroup := C / numGroups
+		expandedScale := make([]float32, C)
+		expandedBias := make([]float32, C)
+		for c := 0; c < C; c++ {
+			g := c / chPerGroup
+			expandedScale[c] = scale.Data()[g]
+			expandedBias[c] = bias.Data()[g]
+		}
+		scale = tensor.NewDense[float32](tensor.Shape{C}, expandedScale)
+		bias = tensor.NewDense[float32](tensor.Shape{C}, expandedBias)
+	}
+	return []tensor.Tensor{groupNormF32(x, scale, bias, numGroups, epsilon)}, nil
 }
 
 func groupNormF32(x, scale, bias *tensor.Dense[float32], numGroups int, epsilon float64) *tensor.Dense[float32] {

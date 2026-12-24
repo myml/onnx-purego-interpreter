@@ -118,7 +118,7 @@
 |---|---|---|---|---|
 | AveragePool | ✅ | ✅ | f32 f64 | count_include_pad |
 | Conv | ✅ | ✅ | f32 f64 | im2col+GEMM，depthwise 特化，auto_pad；3-D conv1d float32 走 im2col+GEMM（默认约 9x），depthwise conv1d 直接内核（`UseDepthwiseKernel` 门控，失败/关闭回退 im2col+GEMM） |
-| ConvTranspose | ✅ | ✅ | f32 f64 | 支持 1-D（3-D 输入与权重，如 VITS 上采样）与 2-D（4-D 输入）；1-D 的 float32 路径使用 GEMM + col2im（支持 stride / dilation / 正负 pad / `output_padding` / `output_shape` / group / bias；`UseConvTransposeGEMM` 门控，关闭回退标量散射）；1-D 由 Go 单测覆盖（含快速路径），现有 ORT 对比用例为 2-D |
+| ConvTranspose | ✅ | ✅ | f32 f64 | 支持 1-D（3-D 输入与权重，如 VITS 上采样）与 2-D（4-D 输入）；1-D 的 float32 路径使用 GEMM + col2im（支持 stride / dilation / 正负 pad / `output_padding` / `output_shape` / group / bias；`UseConvTransposeGEMM` 门控，关闭回退标量散射）；**第八批**：`auto_pad`（NOTSET/SAME_UPPER/SAME_LOWER/VALID）与 `output_shape` 校验/实现（`convtranspose_validate.go`；与 pads 冲突报错、VALID+output_shape 报错、SAME 公式含 output_padding/output_shape、output_shape 反推 pads 并忽略显式 pads、不可达/长度/非正报错；analysis conflict）；**已知剩余**：普通显式 pads 的 2D `output_padding` `[h,w]` 解释问题未改（未改性能路径）；测试 `convtranspose_validate_test.go`；1-D 由 Go 单测覆盖（含快速路径），现有 ORT 对比用例为 2-D |
 | GlobalAveragePool | ✅ | ✅ | f32 f64 | |
 | GlobalMaxPool | ✅ | ✅ | f32 | |
 | MaxPool | ✅ | ✅ | f32 f64 | 2×2s2 / 3×3s2 快速路径 |
@@ -133,7 +133,7 @@
 |---|---|---|---|---|
 | BatchNormalization | ✅ | ✅ | f32 f64 | 推理模式，支持 Conv+BN 融合 |
 | Dropout | ✅ | ✅ | f32 f64 i32 i64 u8 | 推理时直通 |
-| GroupNormalization | ✅ | ✅ | f32 | num_groups / num_channels 缩放 |
+| GroupNormalization | ✅ | ✅ | f32 | num_groups / num_channels 缩放；**第八批**：校验与语义修正（`groupnorm_validate.go`、`norm_extra.go`；X/scale/bias f32、三输入、num_groups>0 且整除 C、scale/bias 形状一致；v18–20 `[num_groups]`、v21+ `[C]`、未知版本兼容；`stash_type` v<21 携带报错、v21+ 仅 1；**修正 `[num_groups]` 按组展开到 `[C]` 后再算，非均匀 scale/bias 对齐 ORT**；测试 `groupnorm_validate_test.go`） |
 | InstanceNormalization | ✅ | ✅ | f32 f64 | |
 | LayerNormalization | ✅ | ✅ | f32 f64 | opset 17；支持多输出 `Mean` / `InvStdDev`；f64 输入已支持（单/多输出；`Mean` / `InvStdDev` 的 `stash_type=1` 输出为 float32；`stash_type!=1` 多输出仍报错）；f16 待后续补齐 |
 | LRN | ✅ | ✅ | f32 | |

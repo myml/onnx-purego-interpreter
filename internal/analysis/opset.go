@@ -547,6 +547,46 @@ func (c *opsetChecker) checkUsage(node *ir.Node, version int64, domain string) {
 			}
 		}
 
+	case node.OpType == "ConvTranspose":
+		autoPad := "NOTSET"
+		if hasAttr("auto_pad") {
+			autoPad = node.GetAttrString("auto_pad", "NOTSET")
+			if autoPad == "" {
+				autoPad = "NOTSET"
+			}
+			switch autoPad {
+			case "NOTSET", "SAME_UPPER", "SAME_LOWER", "VALID":
+			default:
+				conflict(fmt.Sprintf("ConvTranspose has invalid auto_pad %q", autoPad))
+			}
+			if autoPad != "NOTSET" && hasAttr("pads") {
+				conflict(fmt.Sprintf("ConvTranspose pads attribute cannot be used together with auto_pad=%s", autoPad))
+			}
+		}
+		if hasAttr("output_shape") {
+			vals := node.GetAttrInts("output_shape", nil)
+			if len(vals) == 0 {
+				conflict("ConvTranspose output_shape must not be empty")
+			}
+			for i, v := range vals {
+				if v <= 0 {
+					conflict(fmt.Sprintf("ConvTranspose output_shape[%d]=%d must be positive", i, v))
+				}
+			}
+			if autoPad == "VALID" && autoPad != "NOTSET" {
+				conflict("ConvTranspose output_shape cannot be combined with auto_pad=VALID")
+			}
+		}
+
+	case node.OpType == "GroupNormalization":
+		if hasAttr("stash_type") {
+			if version > 0 && version < 21 {
+				conflict(fmt.Sprintf("GroupNormalization stash_type attribute requires opset >= 21 (got opset %d)", version))
+			} else if st := node.GetAttrInt("stash_type", 1); st != 1 {
+				unsupported(fmt.Sprintf("GroupNormalization stash_type=%d is not supported by the runtime (only 1/float32)", st))
+			}
+		}
+
 	case node.OpType == "ScatterElements", node.OpType == "ScatterND":
 		if hasAttr("reduction") {
 			if version > 0 && version < 16 {

@@ -196,7 +196,7 @@ norm := fe.NormalizeText("今天是2026年12月24日。") // NFC + 规则 FST �
 >
 > - v00 `你好世界。`（L=19，45056 样本）：**优化前**纯 Go 47.4s（zero-noise 与 ORT
 >   参考 `maxAbs=5.65e-6`、`meanAbs=9.22e-8`）；当前默认/SIMD 构建见下方性能表（本机最新
->   默认 3.80–3.99s / SIMD 515ms（完整日志；多次 489–524ms））。
+>   默认 3.73–3.99s / SIMD 450.0ms（完整日志；多次 436–483ms））。
 > - 极短文本 `。`（L=3，11264 样本）：**优化前** 11.7s；`a。`（L=5，13312 样本）
 >   13.8s。极短文本会触发 MeloTTS 图中的 **Pad 负 padding（裁剪）**；`internal/ops`
 >   已修复并补 `TestPadNegativePads` 回归。
@@ -209,29 +209,35 @@ norm := fe.NormalizeText("今天是2026年12月24日。") // NFC + 规则 FST �
 本包使用纯 Go `onnx` 解释器（无 cgo）；当前已完成 conv1d（im2col + GEMM）、
 ConvTranspose1d（GEMM + col2im）、depthwise conv1d（直接内核）、**tap 融合 conv1d（TTS 第五阶段）**、
 **1×1 conv 接入 tap 内核（TTS 第六阶段）**、**5x16 融合内核 / K=1 专用无内层循环内核 / K 循环 3-tap 展开（TTS 第七阶段）**、
+**bias 融合进 24 个 tap/K1 内核 + 3 行尾内核 + K 循环按 3 展开（TTS 第八阶段）**、
 4×16 AVX2+FMA GEMM 微内核、B panel packing 阈值 `M>=128`，以及 Add/Sub/Mul/Div 与
 LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回退，逐位一致）。
 额外用 `GOEXPERIMENT=simd` 构建可启用编译器 SIMD。
 本机 4 核实测（Go 1.26.8，`model_fixed.onnx` 固定噪声；ORT 1.32 为同机参考）：
 
-| 用例 | 音频时长 | ORT 1.32 | 优化前 Go | 阶段一默认 / SIMD | 阶段二默认 / SIMD | 阶段五默认 / SIMD | 阶段六（tap）默认 / SIMD | 阶段七（5x16/K1）默认 / SIMD | 当前默认 | 当前 `GOEXPERIMENT=simd`（完整 / 多次） |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| v00（`你好世界。`，L=19，T=88） | 1.02s | 0.106s | 47.4s | 5.29s / 2.44s | 3.81s / 0.977s | 3.745s / 0.750s | 3.82–4.00s / 541ms / 560ms | 3.53–3.76s / 564–584ms（min 564，中位约 576） | **3.80–3.99s**（约 7.4x 于当前 SIMD） | **515ms（完整；多次 489–524ms）** |
-| 短文本 `。`（L=3，T=22，11264 样本） | 0.255s | — | 11.7s | 1.50s / 0.70s | 1.14s / 0.346s | 1.158s / 0.273s | 1.01–1.15s / 200ms / 217ms | —（默认未单列）/ 186.5–196.4ms | **1.039–1.124s** | **176.6ms（完整；多次 173–174ms）** |
-| 短文本 `a。`（L=5，13312 样本） | — | — | 13.8s | 1.61s / 0.79s | 1.24s / 0.346s | 1.272s / 0.279s | 1.09–1.37s / 202–205ms | 1.227–1.247s / 187.3–215.2ms | **1.171–1.357s** | **184.4ms** |
-| v14（`嗯呣。`，L=11，T=58） | 0.67s | 0.070s | 31.0s（连续两次 31.02/31.04s） | 未复测 | 未复测 | 未复测 | 未复测 | 未复测 | 未复测 | 未复测 |
+| 用例 | 音频时长 | ORT 1.32 | 优化前 Go | 阶段一默认 / SIMD | 阶段二默认 / SIMD | 阶段五默认 / SIMD | 阶段六（tap）默认 / SIMD | 阶段七（5x16/K1）默认 / SIMD | 阶段八（bias/3 行尾）默认 / SIMD | 当前默认 | 当前 `GOEXPERIMENT=simd`（完整 / 多次） |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| v00（`你好世界。`，L=19，T=88） | 1.02s | 0.106s | 47.4s | 5.29s / 2.44s | 3.81s / 0.977s | 3.745s / 0.750s | 3.82–4.00s / 541ms / 560ms | 3.53–3.76s / 564–584ms（min 564，中位约 576） | 3.80–3.99s / 515ms | **3.73–3.99s** | **450.0ms（完整；多次 436–483ms）** |
+| 短文本 `。`（L=3，T=22，11264 样本） | 0.255s | — | 11.7s | 1.50s / 0.70s | 1.14s / 0.346s | 1.158s / 0.273s | 1.01–1.15s / 200ms / 217ms | —（默认未单列）/ 186.5–196.4ms | 1.039–1.124s / 176.6ms | **1.068–1.070s** | **157.8ms（完整；多次 149–166ms）** |
+| 短文本 `a。`（L=5，13312 样本） | — | — | 13.8s | 1.61s / 0.79s | 1.24s / 0.346s | 1.272s / 0.279s | 1.09–1.37s / 202–205ms | 1.227–1.247s / 187.3–215.2ms | 1.171–1.357s / 184.4ms | **1.214–1.252s** | **168.7ms** |
+| v14（`嗯呣。`，L=11，T=58） | 0.67s | 0.070s | 31.0s（连续两次 31.02/31.04s） | 未复测 | 未复测 | 未复测 | 未复测 | 未复测 | 未复测 | 未复测 | 未复测 |
 
-- 相对最初：v00 SIMD 47.3s → **0.515s 约 92×**（约 1.022s 音频）；短句 SIMD 11.7s → **0.177s 约 66×**。
-  相对阶段七：v00 564–584ms → 489–524ms（完整 515ms，约 **−8.7%**）；短句 186.5–196.4ms → 173–174ms
-  （完整 176.6ms，约 **−5.3%**）；`a。` 205.8ms → 184.4ms（约 **−10.4%**）。当前默认 v00 约为当前
-  SIMD 的 **7.4×**、短句约 **6×**。优化前/阶段一/阶段二/阶段五/阶段六/阶段七数值保留为阶段记录。
-- 数值精度（与 ORT 参考的 `maxAbs`）：v00 默认构建约 **8.77e-6**、当前 SIMD 约 **3.699e-6**；
+- 相对最初：v00 SIMD 47.3s → **0.450s 约 105×**（约 1.022s 音频）；短句 SIMD 11.7s → **0.158s 约 74×**。
+  相对阶段八：v00 515ms → 450.0ms（完整，约 **−12.6%**；多次 436–483ms）；短句 176.6ms → 157.8ms
+  （完整，约 **−10.6%**；多次 149–166ms）；`a。` 184.4ms → 168.7ms（约 **−8.5%**）。当前默认 v00 约为当前
+  SIMD 的 **8.3–8.9×**、短句约 **6.8×**、`a。` 约 **7.2–7.4×**。优化前/阶段一/阶段二/阶段五/阶段六/阶段七/阶段八数值保留为阶段记录。
+- 数值精度（与 ORT 参考的 `maxAbs`）：v00 默认构建约 **8.77e-6**、当前 SIMD 约 **3.69921e-6**（bias 融合后逐位不变）；
   `。` 当前约 **7.74e-8**；`a。` 当前约 **7.31e-8**（优化前 v00 zero-noise 为 5.65e-6，同一量级）。
 - 内存峰值约 **0.86–0.9GB**（优化前 v14 单实例 857MB；bridge 进程内 TTS 烟测 `"。"` 整进程
-  VmHWM 880MB，含 bridge 自身）；N150 最新（第八阶段）预览整进程峰值（含双后端）为 TTS v00 后
-  约 1.987GB、流式后约 2.401GB、13.6s 后约 3.118GB、42s 后约 3.402GB，无 OOM（阶段七为
-  1.996/2.402/3.122/3.412GB）。加载约 0.15–0.8s（视缓存/进程）。
+  VmHWM 880MB，含 bridge 自身）；N150 最新（第九阶段）预览整进程峰值（含双后端）为 TTS v00 后
+  约 1.996GB、流式后约 2.389GB、13.6s 后约 3.121GB、42s 后约 3.404GB，无 OOM（阶段八为
+  1.987/2.401/3.118/3.402GB）。加载约 0.15–0.8s（视缓存/进程）。
 - 已完成的优化：
+  - **bias 融合 + 3 行尾 + K 循环展开（TTS 第八阶段，已落地）**：bias 融合进 24 个 tap/K1 内核
+    （签名加 bias；累加器从 0 开始、store 前在寄存器内加 bias；去掉独立 `addBiasF32SIMDParallel` 与
+    scratch clear；maxAbs 逐位不变）；新增 **3 行尾内核 3x16/3x8/3x4**；2x16/1x16 与 8 列尾内核的
+    K 循环按 3 展开（3x16 含 K=3 特化）。**本轮未做 Pad/binary/小 OC ConvTranspose 并行**（单点 <2%、
+    wall <1–2%，范围外，停止）；**`GOAMD64=v3` 本机无稳定收益、不改默认构建**。
   - **5x16 融合内核 / K=1 专用内核 / K 循环 3-tap 展开（TTS 第七阶段，已落地）**：
     - **5x16 融合内核**（含 5x8/5x4）：10 YMM 累加器 + 2B + 1A = **13 个寄存器**；`conv1dTapGroupSize`
       自适应行分组，默认 **5 行**（`conv1dTap5RowsEnabled` 默认 true）；当 5 行组不足以填满 worker 时
@@ -242,7 +248,6 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
     - **本轮未新增并行代码**：`addBias` 已按行并行、ConvTranspose col2im 已按 ocPerGroup 并行、
       binary same-shape 已并行；低 OC 列拆分收益小未做；Pad/非 same-shape binary/小 OC ConvTranspose
       仍串行。
-    - **`GOAMD64=v3` 本机无稳定收益，不改默认构建**。
     - N150 可 A/B 候选开关：`conv1dTap5RowsEnabled=true`、`conv1dK1FastKernelEnabled=true`、
       `conv1dTapNarrowTailsEnabled=false`、`conv1dParallelMinWork=500000`。
   - **1×1 conv 接入 tap（TTS 第六阶段，已落地）**：对 `K=1`、`stride=1`、`pad=0`、`outL==L`、`group=1`
@@ -254,10 +259,10 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
     2x32 / 4x32 试验未采用。**
   - **tap 融合 conv1d（TTS 第五阶段，已落地）**：对 float32、stride=1、group=1 dense Conv1d，
     不再 im2col、不复制 B panel；对输入做一次零 padding 后，用融合 tap 微内核（4x16/4x8/4x4、
-    5x16/5x8/5x4、2x16/2x8/2x4、1x16/1x8/1x4）按 (ic,k) 累加；权重保持原 `[OC][C][K]` 直接读取
-    （无重排/持久缓存）；每个 C 输出块只 load/store 一次；K=3 展开；`outL` 向上补到 8 的倍数
-    （窄尾时 4 的倍数）写 worker 私有 scratch 再裁回；按 4/5 行组并行；门控
-    `kc.SIMDEnabled() && kc.TiledGEMMEnabled()`（内部 `conv1dFusedTapEnabled` 默认 true），
+    5x16/5x8/5x4、3x16/3x8/3x4、2x16/2x8/2x4、1x16/1x8/1x4）按 (ic,k) 累加；权重保持原
+    `[OC][C][K]` 直接读取（无重排/持久缓存）；每个 C 输出块只 load/store 一次；K=3 展开；
+    `outL` 向上补到 8 的倍数（窄尾时 4 的倍数）写 worker 私有 scratch 再裁回；按 4/5 行组并行；
+    门控 `kc.SIMDEnabled() && kc.TiledGEMMEnabled()`（内部 `conv1dFusedTapEnabled` 默认 true），
     其余走旧 col+GEMM 回退；**无新增公开 KernelConfig 字段**；输入 scratch 复用、TTS 最大额外几 MB。
     旧的 im2col 直写 packed B 实验已移除（收益不稳定）；strided tap 路径也已移除（短句更慢）。
   - conv1d：im2col + 现有 GEMM（默认构建/非 tap 回退；K=1 特化、scratch 复用、按输出通道并行）；
@@ -267,41 +272,44 @@ LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回�
   - 4×16 AVX2+FMA GEMM 微内核、B panel packing 阈值 `M>=128`、Add/Sub/Mul/Div 与
     LeakyRelu/Relu/FusedConv epilogue 真 SIMD 化（`UseSIMD=false` / 非 SIMD 回退逐位一致）；
   - `GOEXPERIMENT=simd` 进一步向量化上述热点。
-- **剩余热点（当前 SIMD profile）**：`conv1dTap5x16F32` **58.4% flat / 70.4% cum**、`StoreSlice`
-  **14.4%**、`Broadcast` **4.0%**、`2x16` **3.2% / 4.8%**、`4x16` **2.4%**、`binaryOp.func4`
-  **1.6%**、ConvTranspose col2im **1.6%**、Pad **1.6%**、`addBias` **0.8%**、K1 5x16 **0.8%**、
-  5x8 **0.8%**；平均 **2.57 核**（宿主有干扰；N150 之前 2.74）。剩余：**Store 14.4%**、行尾
-  2x16/4x16 约 **5.6%**、非 conv 小 op 约 **5%**、并行度受小 op/依赖链限制；下一步可试
-  5x16 store 融合、3x16 行尾、bias 融合、并行化 Pad/binary/小 OC ConvTranspose、持久 worker pool。
-  另可考虑裁剪 `sdp` 分支（×0，约 2.4k/10.7k 节点，**未合入**）、合并/特化小算子、减少临时分配；
-  不要删除 prior 的 `RandomNormalLike`（生产需要随机性）。
-  **注意：v00 仍约 1.5x 实时（RTF≈1.51），不要写已实时。**
-- **N150 最新预览（第八阶段，新 SIMD 二进制，SHA `511a91c9…c239b`，`GOMEMLIMIT=3GiB GOMAXPROCS=4`）**：
-  TTS `。` **0.472s**、v00 **1.540s**（1.022s 音频，**RTF≈1.51**，仍约 **1.5x 实时**；上一版 1.753s，
-  约 **−12%**）、流式输入 **1.622s**；峰值 RSS（含双后端）TTS v00 后 1.987GB、流式后 2.401GB、
-  13.6s 后 3.118GB、42s 后 3.402GB，无 OOM；预览已停止、11300/17860 关闭；生产 10300/7860、
-  三服务、settings SHA 未变；**未切生产**。同轮默认二进制 `83af9c95…158d` 未单独 N150 实测。
+- **剩余热点（当前 SIMD profile）**：`conv1dTap5x16F32` **61.47% flat / 72.48% cum**、
+  BroadcastFloat32x8 **10.09%**（含 A/bias 广播）、Pad **3.67%**、StoreSlice **3.67%**（从 14.4% 降下）、
+  microKernel4x16 **1.83%**、binaryOp.func4 **0.92–1.83%**、3x16/4x16 各 **0.92%**、Load **1.83%**、
+  ConvTranspose+col2im **~1.8%**、runtime/GC 其余；平均 **2.05–2.61 核**（宿主受干扰；N150 2.74）。
+  剩余上限：5x16 cum **72.5%**、Broadcast ~**10%**（bias 广播可合并每行一次，<1%）、行尾 **5–7%**、
+  Pad/binary 串行 **3–5%**（wall <1–2%）；**450ms 接近 5x16 FMA+store+必要 load/broadcast 下限**；
+  下一步可试共享 bias 广播、5x16 K=5 专用展开、Pad/binary 并行、N150 `GOAMD64=v3`/窄尾/并行阈值组合；
+  更大提升需算法级或 int8/专用内核。另可考虑裁剪 `sdp` 分支（×0，约 2.4k/10.7k 节点，**未合入**）、
+  合并/特化小算子、减少临时分配；不要删除 prior 的 `RandomNormalLike`（生产需要随机性）。
+  **注意：N150 v00 仍约 1.4x 实时（RTF≈1.41），不要写已实时。**
+- **N150 最新预览（第九阶段，新 SIMD 二进制，SHA `1ef1d24b…4277f5`，`GOMEMLIMIT=3GiB GOMAXPROCS=4`）**：
+  TTS `。` **0.461s**、v00 **1.444s**（1.022s 音频，**RTF≈1.41，仍约 1.4x 实时，不要写已实时**；上一版 1.540s，
+  约 **−6.2%**）、流式输入 **1.505s**；峰值 RSS（含双后端）TTS v00 后 1.996GB、流式后 2.389GB、
+  13.6s 后 3.121GB、42s 后 3.404GB，无 OOM；预览已停止、11300/17860 关闭；生产 10300/7860、
+  三服务、settings SHA 未变；**未切生产**。同轮默认二进制 `fd1c5e71…d4ba6` 未单独 N150 实测。
 - **与现网 Python 对比（同一模型，已核实）**：N150 Python `melo-tts-api/app.py` 的
   `MODEL_DIR=/opt/light-tts/models/vits-melo-tts-zh_en`，加载同一 `model.onnx`（sha256
   `bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d`，与 Go 本地 `tts-model` 相同）；
   Python 用 **sherpa-onnx C++/ORT**（`MELO_THREADS=4`），Go 用纯 Go ONNX 运行时 + Go FST/lexicon
   前端。**不是不同模型**，性能差来自运行时/前端实现。N150 Python 实测（只读请求）：TTS `。` **0.179s**、
-  v00 **0.696s**（RTF≈0.68，实时）；Go 最新 0.472/1.540s（仍慢于 Python，约 2.6x/2.2x）。**当前 Python
-  生产版 TTS 比纯 Go 快；TTS 为 no-go（保留现网 Python，等 RTF≈1.0 以内再评估）；不整体切双 go。**
-- **ASR QA 参照（已核实，详见 [stt/sensevoice/QA.md](../../stt/sensevoice/QA.md)）**：N150 生产
+  v00 **0.696s**（RTF≈0.68，实时）；Go 最新 0.461/1.444s（仍慢于 Python）。**当前 Python 生产版 TTS
+  比纯 Go 快；TTS 为 no-go（保留现网 Python，等 RTF≈1.0 以内再评估）；不整体切双 go。**
+- **ASR QA/五语种回归（详见 [stt/sensevoice/QA.md](../../stt/sensevoice/QA.md)；回归记录 `n150-asr-regression.md` 未入库）**：N150 生产
   `/opt/tts/bin/python` 的 sherpa-onnx 2.0.4（C++/ORT，4 线程）用同一 `model.int8.onnx` + tokens：
   `zh_2s.wav` → **`开饭时间`**、13.6s → 标准 66 rune，与 Go 一致；Go fp32 对 2s 也 `开饭时间`。
-  **`开放时间` vs `开饭时间` 是 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug**；
-  sherpa C++ 比 Go 快约 **6–6.6×**（2s 0.144–0.154s vs Go 0.932–0.979s；13.6s 0.889–0.970s vs Go
-  6.141–6.308s）。纯 Go 约束下 matmul 内核已接近上限，**不再重构 matmul 内核**；ASR “有条件 go”仅定位为
-  去 Python/PyTorch 依赖/回退，不以性能为理由，需语料回归/保留 FunASR 与回滚。
+  **`开放时间` vs `开饭时间` 是 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug**。
+  N150 五语种回归（上一版 `511a91c9…`；非最新 `1ef1d24b…`）7 个 WAV **3/7 相同、4/7 不同**
+  （`en gold→code`、`ja/ko/zh_2s` 差异；Go 稳态慢 FunASR 3.7–4.4×；仅 7 条样本，不是 CER/WER）；
+  **ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、
+  保留 FunASR 回滚）。sherpa C++ 比 Go 快约 **6–6.6×**（2s 0.144–0.154s vs Go 0.934–0.979s；13.6s
+  0.889–0.970s vs Go 6.104–6.308s）；纯 Go 约束下 matmul 内核已接近上限，**不再重构 matmul 内核**。
 - N150 上 ORT 的 70 字基线（4 线程）为 RTF **0.759**（9.05s / 11.91s）；纯 Go 当前 SIMD v00
-  RTF≈1.51，**仍不能替代 ORT/现网实时服务**（较长文本/多句会线性累加；SIMD 构建还取决于目标 CPU/
+  RTF≈1.41，**仍不能替代 ORT/现网实时服务**（较长文本/多句会线性累加；SIMD 构建还取决于目标 CPU/
   工具链）。
 - 当前适合：离线/句级流式、低并发、正确性验证与后续优化基线；**不要**对 Web/Wyoming 承诺
-  实时 RTF。N150 最新预览已完成，TTS 仍是切生产的主要门槛、**TTS no-go**；ASR 仅“有条件 go”，定位为
-  去依赖/回退，不以性能为理由；下一步继续优化 5x16 store 融合/3x16 行尾/bias 融合/并行化小 op/
-  持久 worker pool。
+  实时 RTF。N150 最新预览已完成，TTS 仍是切生产的主要门槛、**TTS no-go**；ASR 当前建议 no-go 切生产
+  （仅强依赖需求时灰度）；下一步继续优化共享 bias 广播/5x16 K=5 专用展开/Pad-binary 并行/N150 A/B；
+  更大提升需算法级或 int8/专用内核。
 
 ## 测试
 

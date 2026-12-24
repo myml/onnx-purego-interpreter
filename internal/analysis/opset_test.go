@@ -400,6 +400,12 @@ func TestUsageConflicts(t *testing.T) {
 		{name: "ScatterElements18_reduction_add", op: "ScatterElements", version: 18, attrs: map[string]ir.AttrValue{"reduction": testString("add")}, inputs: []string{"d", "i", "u"}, nOut: 1},
 		{name: "ScatterElements18_reduction_max", op: "ScatterElements", version: 18, attrs: map[string]ir.AttrValue{"reduction": testString("max")}, inputs: []string{"d", "i", "u"}, nOut: 1},
 		{name: "ScatterND18_reduction_add", op: "ScatterND", version: 18, attrs: map[string]ir.AttrValue{"reduction": testString("add")}, inputs: []string{"d", "i", "u"}, nOut: 1},
+		{name: "ConvTranspose18_auto_pad_same_upper", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"auto_pad": testString("SAME_UPPER")}, inputs: []string{"x", "w"}, nOut: 1},
+		{name: "ConvTranspose11_auto_pad_same_lower", op: "ConvTranspose", version: 11, attrs: map[string]ir.AttrValue{"auto_pad": testString("SAME_LOWER")}, inputs: []string{"x", "w"}, nOut: 1},
+		{name: "ConvTranspose18_auto_pad_notset_pads", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"auto_pad": testString("NOTSET"), "pads": testInts(1, 1, 1, 1)}, inputs: []string{"x", "w"}, nOut: 1},
+		{name: "ConvTranspose18_output_shape", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"output_shape": testInts(4, 4)}, inputs: []string{"x", "w"}, nOut: 1},
+		{name: "GroupNormalization18", op: "GroupNormalization", version: 18, attrs: map[string]ir.AttrValue{"num_groups": testInt(2)}, inputs: []string{"x", "scale", "bias"}, nOut: 1},
+		{name: "GroupNormalization21_stash1", op: "GroupNormalization", version: 21, attrs: map[string]ir.AttrValue{"num_groups": testInt(2), "stash_type": testInt(1)}, inputs: []string{"x", "scale", "bias"}, nOut: 1},
 		base("Resize", 10, nil, "x", "scales"),
 		base("Reshape", 14, map[string]ir.AttrValue{"allowzero": testInt(0)}, "x", "shape"),
 		base("Clip", 10, map[string]ir.AttrValue{"min": testInt(0)}, "x"),
@@ -442,6 +448,13 @@ func TestUsageConflicts(t *testing.T) {
 		{name: "ScatterElements18_reduction_invalid", op: "ScatterElements", version: 18, attrs: map[string]ir.AttrValue{"reduction": testString("bogus")}, inputs: []string{"d", "i", "u"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "ScatterND15_reduction_attr", op: "ScatterND", version: 15, attrs: map[string]ir.AttrValue{"reduction": testString("add")}, inputs: []string{"d", "i", "u"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "ScatterND17_reduction_max", op: "ScatterND", version: 17, attrs: map[string]ir.AttrValue{"reduction": testString("max")}, inputs: []string{"d", "i", "u"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "ConvTranspose18_invalid_auto_pad", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"auto_pad": testString("BOGUS")}, inputs: []string{"x", "w"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "ConvTranspose18_auto_pad_with_pads", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"auto_pad": testString("SAME_UPPER"), "pads": testInts(0, 0, 0, 0)}, inputs: []string{"x", "w"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "ConvTranspose18_valid_auto_pad_with_pads", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"auto_pad": testString("VALID"), "pads": testInts(0, 0, 0, 0)}, inputs: []string{"x", "w"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "ConvTranspose18_output_shape_nonpositive", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"output_shape": testInts(0, 4)}, inputs: []string{"x", "w"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "ConvTranspose18_output_shape_empty", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"output_shape": testInts()}, inputs: []string{"x", "w"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "ConvTranspose18_output_shape_with_valid_auto_pad", op: "ConvTranspose", version: 18, attrs: map[string]ir.AttrValue{"output_shape": testInts(4, 4), "auto_pad": testString("VALID")}, inputs: []string{"x", "w"}, nOut: 1, wantErr: "opset/usage-conflict"},
+		{name: "GroupNormalization18_stash_type", op: "GroupNormalization", version: 18, attrs: map[string]ir.AttrValue{"num_groups": testInt(2), "stash_type": testInt(1)}, inputs: []string{"x", "scale", "bias"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Split17_num_outputs", op: "Split", version: 17, attrs: map[string]ir.AttrValue{"num_outputs": testInt(2)}, inputs: []string{"x"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Split11_split_input", op: "Split", version: 11, inputs: []string{"x", "split"}, nOut: 1, wantErr: "opset/usage-conflict"},
 		{name: "Resize10_coord_attr", op: "Resize", version: 10, attrs: map[string]ir.AttrValue{"coordinate_transformation_mode": testString("half_pixel")}, inputs: []string{"x", "scales"}, nOut: 1, wantErr: "opset/usage-conflict"},
@@ -457,6 +470,7 @@ func TestUsageConflicts(t *testing.T) {
 		// 合法但当前实现未覆盖/运行时会显式报错的组合：warning（不是 error）。
 		{name: "Resize18_nearest_antialias", op: "Resize", version: 18, attrs: map[string]ir.AttrValue{"mode": testString("nearest"), "antialias": testInt(1)}, inputs: []string{"x", "", "scales"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
 		{name: "Softmax11_default_axis", op: "Softmax", version: 11, inputs: []string{"x"}, nOut: 1, wantWarn: "opset/legacy-softmax-default"},
+		{name: "GroupNormalization21_stash10", op: "GroupNormalization", version: 21, attrs: map[string]ir.AttrValue{"num_groups": testInt(2), "stash_type": testInt(10)}, inputs: []string{"x", "scale", "bias"}, nOut: 1, wantWarn: "opset/unsupported-semantics"},
 	}
 
 	for _, c := range cases {
