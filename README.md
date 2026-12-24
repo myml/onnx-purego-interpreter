@@ -20,6 +20,16 @@
 > 不适合中大规模模型推理，也不适合对高吞吐、低延迟有要求的实际生产场景；<br>
 > 本库不以替代 ONNX Runtime 为目标。
 
+## 最新状态（2026-12-25 第十七阶段：5x16 热块 Go 汇编）
+
+> 用户明确放开“最热块用 Go 汇编试用”；该变更仅在 `GOEXPERIMENT=simd && amd64` 构建启用，默认构建仍为纯 Go，数值仍与优化前 bit-identical。
+
+- **`conv1dTap5x16F32`（profile 约 60% flat / 72% cum）新增 AVX2+FMA Go 汇编**：`internal/ops/conv1d_tap_amd64.s` 实现 K=3/7/11、dilation、bias、5 行×16 列内核；`internal/ops/gemm_f32_simd_amd64.go` 入口按 K 分派，`conv1dTap5x16F32Go` 保留为回退（`conv1dTap5x16AsmEnabled` 可切换）；其它 K / 默认构建走原 Go 实现。汇编保留 10 个 YMM 累加器、5 个权重行指针、2 个 B 向量 + 1 个广播 A，FMA 与 bias/写回顺序和 Go 版本一致。**Go assembler 的 FMA 语义经探针确认：`VFMADD231PS a, b, dst` 使 `dst += a*b`。**
+- **验证**：新增 `internal/ops/conv1d_tap_asm_amd64_test.go` 直接对比 asm vs Go（K=3/7/11、dilation=1/2、bias 有/无、不同 i/j）全部逐位一致；TTS e2e 与优化前 bit-identical、ORT maxAbs 仍 3.69921e-6；默认+SIMD 全量 `go test ./...` exit 0；`go vet`/`go build`/`git diff --check` 通过；`stt/vad`、`onnx` race 通过。
+- **实测**：本机 v00 ABBA 中位 **356.5→263.0ms（约 −26%）**；N150 harness v00 **0.737–0.777s**（上一版 1.198–1.226s，约 −38%）、短句 **0.209–0.211s**（上一版 0.300–0.303s）、三句 **16.05s / maxrss 1445MB**（上一版 23.09s / 1408MB）。**生产完整复测**：TTS `。` **0.224s**、v00 **0.761s（RTF≈0.745，首次快于实时）**、流式 **0.864s**；ASR **0.836/4.968/14.417s**（未受影响）；**FAILURES 0**；峰值 RSS **2.580GB**；页面 200、三服务 active。
+- **生产部署**：新 SIMD SHA **`fa18ca79…67bd`**、default `69bd47bd…d248`；备份 `/root/n150-backup-go-cutover/wyoming-bridge-simd-e1a28aba`、`wyoming-bridge.service.before-stage17`；`GOMEMLIMIT=3GiB`/`GOMAXPROCS=4` 保留；Python 两服务保留回滚。**TTS RTF 已 <1，但正式结论仍按质量/稳定性评估（当前为生产端口试运行）；ASR 当前 no-go 维持。**
+- **边界**：本次只对最热 5x16 内核试验汇编，未对其他算子/ASR 做汇编；默认构建不使用汇编；若用户要求纯 Go 约束恢复，设 `conv1dTap5x16AsmEnabled=false` 或回退该提交即可。
+
 ## 最新状态（2026-12-25 第十六阶段：运行期 float32 缓冲区池）
 
 - **Buffer 复用（已落地）**：新增 `tensor/pool.go`（按 2 的幂容量分级的 `sync.Pool`，`GetFloat32` 零初始化 / `GetFloat32Uninitialized`，单缓冲区上限 32MiB）；`Dense` 增加 `poolable` 所有权、`NewDenseFloat32Pooled`、`MarkNonPoolable`、`ReleaseBuffer`、`SharesBuffer`；`onnx/run_compiled.go` 将输入/权重/子图捕获/图输出标记为不可回收，检测输入-输出及输出间的**缓冲区重叠**（含带偏移 view），并在 `ReleaseSlots` 最后使用点把池化中间张量归还池。**此前的 `ReleaseSlots` 只是提前清引用，这一步才真正复用内存。**

@@ -4,6 +4,16 @@
 
 > 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms；第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限、安全小优化预期 <1–2%；N150 最新仍 `4eee82f6…`，v00 1.317s、仍约 1.3x 实时，不要写已实时；不做 INT8/量化/汇编）、剩余非 same-shape binary（2.6ms/0.6% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
 
+## 2026-12-25（第十七阶段：5x16 热块 AVX2+FMA Go 汇编）
+
+- 用户明确放开“最热块用 Go 汇编试用”；仅 `GOEXPERIMENT=simd && amd64` 启用，默认构建仍纯 Go。
+- 新增 `internal/ops/conv1d_tap_amd64.s`：`conv1dTap5x16F32Asm` 实现 K=3/7/11、dilation、bias 的 5 行×16 列 AVX2+FMA 内核；`gemm_f32_simd_amd64.go` 入口分派，原 Go 实现保留为 `conv1dTap5x16F32Go`（`conv1dTap5x16AsmEnabled` 可切换）；其它 K/默认构建走 Go。汇编使用 10 个 YMM 累加器、5 权重行指针、2 个 B 向量 + 1 个广播 A；FMA/bias/写回顺序与 Go 一致。Go asm 探针确认 `VFMADD231PS a,b,dst` 为 `dst += a*b`。
+- 验证：新增 `internal/ops/conv1d_tap_asm_amd64_test.go`，asm vs Go 在 K=3/7/11、dilation=1/2、bias 有/无、不同 i/j 全部逐位一致；TTS e2e bit-identical、ORT maxAbs 3.69921e-6；默认+SIMD 全量测试、vet/build/diff、race 通过。
+- 性能：本机 v00 ABBA 中位 356.5→263.0ms（约 −26%）；N150 harness v00 0.737–0.777s（上一版 1.198–1.226s，约 −38%）、短句 0.209–0.211s（上一版 0.300–0.303s）、三句 16.05s/1445MB（上一版 23.09s/1408MB）。
+- 生产复测：TTS 0.224/0.761/0.864s（v00 RTF≈0.745，首次快于实时）；ASR 0.836/4.968/14.417s（未受影响）；FAILURES 0；峰值 RSS 2.580GB；页面 200、三服务 active。
+- 部署：新 SIMD `fa18ca79…67bd`、default `69bd47bd…d248`；备份 `wyoming-bridge-simd-e1a28aba`/`wyoming-bridge.service.before-stage17`；GOMEMLIMIT/GOMAXPROCS 保留，Python 保留回滚。仅最热 5x16 试验，未做其他算子/ASR 汇编；正式质量/稳定性评估与 ASR no-go 维持。
+
+
 ## 2026-12-25（第十六阶段：运行期 float32 缓冲区池）
 
 - 新增 `tensor/pool.go`：按容量 2 的幂分级的 `sync.Pool`，`GetFloat32`（清零）/`GetFloat32Uninitialized`，单缓冲区上限 32MiB；`Dense` 增加 `poolable` 所有权、`NewDenseFloat32Pooled`、`MarkNonPoolable`、`ReleaseBuffer`、`SharesBuffer`（含偏移 view 的重叠判断）。

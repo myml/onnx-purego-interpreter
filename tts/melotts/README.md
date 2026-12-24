@@ -4,6 +4,8 @@
 不依赖 cgo、OpenFST C++、Python、jieba、BERT 或拼音库。ONNX 推理复用本仓库的
 `onnx`/`tensor` 包。
 
+> **最新（2026-12-25 第十七阶段）**：用户放开最热块汇编试用后，`conv1dTap5x16F32` 增加 AVX2+FMA Go 汇编（`conv1d_tap_amd64.s`，K=3/7/11，仅 SIMD 构建；默认纯 Go 回退）；asm vs Go 及 TTS 输出均逐位一致。本机 v00 ABBA 中位 **356.5→263.0ms（约 −26%）**；N150 v00 **0.737–0.777s**（上一版 1.198–1.226s，约 −38%）、短句 **0.209–0.211s**、三句 **16.05s/1445MB**；生产 TTS **0.224/0.761/0.864s**（v00 RTF≈0.745，首次快于实时），ASR **0.836/4.968/14.417s**，FAILURES 0，峰值 RSS 2.580GB。仅最热 5x16 试验，未做其他算子/ASR 汇编；正式质量评估与 ASR no-go 维持；默认构建不使用汇编。
+
 > **最新（2026-12-25 第十六阶段）**：运行期 float32 缓冲区池已落地（`tensor/pool.go`、`Dense` 所有权/`SharesBuffer`、runtime 最后使用点归还、conv1d/binary/activation/Pad 接入；conv1d 输出零初始化以避免 VAD 小形状回归）。本机 v00 ABBA 中位 **361.7→336.5ms（约 −7%）**；N150 v00 **1.198–1.226s**、短句 **0.300–0.303s**、三句 **23.09s/1408MB**；生产完整测试 TTS **0.305/1.250/1.382s**、ASR **0.851/4.978/14.343s**、峰值 RSS **2.590GB**、FAILURES 0；音频 bit-identical、ORT maxAbs 3.69921e-6。TTS no-go、ASR 当前 no-go 结论维持；生产为试运行，Python 保留回滚。
 
 > **最新（2026-12-24 第十五阶段）**：ONNX 内存规划（最后使用释放槽位）+ conv 列块细粒度并行已落地；N150 单跑三句 maxrss **3012→1465MB**（−51%），生产完整测试峰值 RSS **5.88→2.533GB**；本机 v00 ABBA 中位 **384.9→356.8ms（约 −7%）**、N150 v00 **1.221–1.229s**、短句 **0.311s**；音频仍与优化前 **bit-identical**、ORT maxAbs 仍 3.69921e-6。生产端口已按用户要求切纯 Go 试运行（TTS 0.316/1.279/1.389s，v00 RTF≈1.25 仍不实时；ASR 0.781/4.939/14.475s、峰值 2.533GB）；TTS/ASR 正式 no-go 结论维持，Python 保留回滚。新增 `internal/lowering/release_test.go`；旧阶段记录保留。

@@ -13,6 +13,8 @@
 
 > **最新（2026-12-25 第十六阶段）**：运行期 float32 缓冲区池已部署；新 SIMD `e1a28aba…071a`、default `926ea60b…41ed`。生产复测 TTS 0.305/1.250/1.382s、ASR 0.851/4.978/14.343s、FAILURES 0、峰值 RSS 2.590GB（略高于 2.533GB，仍安全）；`GOMEMLIMIT=3GiB`/`GOMAXPROCS=4` 保留；Python 保留回滚。VAD 小形状 Conv 输出必须零初始化（池化回归修复），Slice 暂不池化；备份 `wyoming-bridge-simd-8a92b7f9`、`wyoming-bridge.service.before-stage16`。
 
+> **最新（2026-12-25 第十七阶段）**：5x16 热块 AVX2+FMA Go 汇编已部署（仅 SIMD 构建）；新 SIMD `fa18ca79…67bd`、default `69bd47bd…d248`。生产复测 TTS 0.224/0.761/0.864s（v00 RTF≈0.745，首次快于实时）、ASR 0.836/4.968/14.417s、FAILURES 0、峰值 RSS 2.580GB；备份 `wyoming-bridge-simd-e1a28aba`、`wyoming-bridge.service.before-stage17`；GOMEMLIMIT=3GiB/GOMAXPROCS=4 保留；Python 保留回滚。仅 5x16 试验，其它算子/ASR 未汇编；默认构建纯 Go。
+
 ## 1. N150 只读核查事实（2026-12-24，供决策）
 
 - 主机：`speech-test`（4 核 Intel N150，AVX2/FMA，无 AVX512）；内存 **8192MB**（约 6721MB

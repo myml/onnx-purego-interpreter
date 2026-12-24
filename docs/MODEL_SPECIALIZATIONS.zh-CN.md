@@ -14,6 +14,13 @@
 
 > 说明：本列表只记录**已落地/已存在**的能力。旧的 im2col 直写 packed B / strided tap 实验已移除；当前已落地的是 tap 融合 conv1d（含 TTS 第六阶段 1×1 conv 接入 tap、第七阶段 5x16/自适应 5 行分组/K=1 专用内核/K 3-tap 展开、第八阶段 bias 融合/3 行尾/K 循环展开、**第九阶段（部分落地）K=5 展开/bias 广播 low-high 合并**、**第十一阶段图优化 ConstantOfShape/Exp 常量折叠、第十二阶段 B 方案同类型 Cast/单输入 Concat 清理 + Pad 并行**；**第十三阶段 B 扩展失败实验（worker 池、K=11/7 全展开）未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限；HEAD `a57ed14`**）与 ASR `ctc_lo` 列块流水/1 行尾部 SIMD（见下表）。[README](../README.md) 中未合入的实验（如 `/sdp` 剪枝、PGO、`GOAMD64=v3`、**binary/小 OC ConvTranspose 并行（未合入；Pad 并行已在第十二阶段落地）**、**TTS 变体 A/B/C/D/E（当前默认最优，不改默认/不为 N150 特化）**、非 same-shape binary 并行（实测 2.6ms/0.6% 未改）、共享 bias 广播已做（`289a271`；剩余 A 广播受寄存器限制）、**B 扩展 worker 池/K=11/7 全展开（未达保留阈值、已全部回滚）**、INT8/汇编未选（用户选 B；唯一 2x 路径为 decoder INT8 W8A8，质量风险高）、低 OC 列拆分、6x16/2x32/4x32、binaryOp/Cast 分配优化）不在此列为已落地。当前生产仍为 HTTP 后端，**未切生产**；与现网 Python/sherpa 对比更快；**`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）**；**N150 五语种回归 3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go。
 
+## 0. 第十七阶段：5x16 热块 AVX2+FMA Go 汇编（仅 SIMD 构建）
+
+- 新增 `internal/ops/conv1d_tap_amd64.s`（K=3/7/11，5 行×16 列，dilation/bias）；`gemm_f32_simd_amd64.go` 分派，`conv1dTap5x16F32Go` 回退；默认构建不用汇编。所有路径同一累加/写回顺序。
+- 验证：asm vs Go 逐位测试（K=3/7/11、dilation 1/2、bias 有/无、不同 i/j）通过；TTS 输出 bit-identical，ORT maxAbs 3.69921e-6；默认+SIMD 全量、vet/build/diff 通过。
+- 实测：本机 v00 ABBA 356.5→263.0ms（约 −26%）；N150 v00 0.737–0.777s（−38%）、短句 0.209–0.211s、三句 16.05s/1445MB；生产 TTS 0.224/0.761/0.864s（v00 RTF≈0.745，首次快于实时），ASR 0.836/4.968/14.417s，FAILURES 0，峰值 RSS 2.580GB。
+- 边界：仅最热 5x16 内核试验，非通用汇编；不属于按模型名特化；正式结论维持试点/ASR no-go。
+
 ## 0. 第十六阶段：运行期 float32 缓冲区池（通用运行时）
 
 - `tensor/pool.go`：容量分级的 `sync.Pool`；`Dense.poolable` 所有权；`NewDenseFloat32Pooled`/`MarkNonPoolable`/`ReleaseBuffer`/`SharesBuffer`（按地址区间判断 view 重叠）。

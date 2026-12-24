@@ -1174,7 +1174,23 @@ func conv1dK1Tap3x4F32(X, W, C, bias []float32, i, j, Cdim, xpLen, N int) {
 	c2.StoreSlice(C[o2 : o2+4 : o2+4])
 }
 
+// conv1dTap5x16AsmEnabled 控制 K=3/7/11 是否走 AVX2+FMA Go 汇编内核（A/B 与回退用）。
+var conv1dTap5x16AsmEnabled = true
+
+//go:noescape
+func conv1dTap5x16F32Asm(X, W, C, bias []float32, i, j, Cdim, K, dilation, xpLen, N int)
+
+// conv1dTap5x16F32 是 5 行 x 16 列融合 tap 内核入口：K=3/7/11 走 Go 汇编，
+// 其它 K 或关闭开关时走原 Go 实现。两条路径保持同一累加顺序与数值语义。
 func conv1dTap5x16F32(X, W, C, bias []float32, i, j, Cdim, K, dilation, xpLen, N int) {
+	if conv1dTap5x16AsmEnabled && (K == 3 || K == 7 || K == 11) {
+		conv1dTap5x16F32Asm(X, W, C, bias, i, j, Cdim, K, dilation, xpLen, N)
+		return
+	}
+	conv1dTap5x16F32Go(X, W, C, bias, i, j, Cdim, K, dilation, xpLen, N)
+}
+
+func conv1dTap5x16F32Go(X, W, C, bias []float32, i, j, Cdim, K, dilation, xpLen, N int) {
 	o0 := i*N + j
 	o1 := o0 + N
 	o2 := o1 + N
