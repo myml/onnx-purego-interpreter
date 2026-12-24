@@ -14,6 +14,14 @@
 
 > 说明：本列表只记录**已落地/已存在**的能力。旧的 im2col 直写 packed B / strided tap 实验已移除；当前已落地的是 tap 融合 conv1d（含 TTS 第六阶段 1×1 conv 接入 tap、第七阶段 5x16/自适应 5 行分组/K=1 专用内核/K 3-tap 展开、第八阶段 bias 融合/3 行尾/K 循环展开、**第九阶段（部分落地）K=5 展开/bias 广播 low-high 合并**、**第十一阶段图优化 ConstantOfShape/Exp 常量折叠、第十二阶段 B 方案同类型 Cast/单输入 Concat 清理 + Pad 并行**；**第十三阶段 B 扩展失败实验（worker 池、K=11/7 全展开）未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限；HEAD `a57ed14`**）与 ASR `ctc_lo` 列块流水/1 行尾部 SIMD（见下表）。[README](../README.md) 中未合入的实验（如 `/sdp` 剪枝、PGO、`GOAMD64=v3`、**binary/小 OC ConvTranspose 并行（未合入；Pad 并行已在第十二阶段落地）**、**TTS 变体 A/B/C/D/E（当前默认最优，不改默认/不为 N150 特化）**、非 same-shape binary 并行（实测 2.6ms/0.6% 未改）、共享 bias 广播已做（`289a271`；剩余 A 广播受寄存器限制）、**B 扩展 worker 池/K=11/7 全展开（未达保留阈值、已全部回滚）**、INT8/汇编未选（用户选 B；唯一 2x 路径为 decoder INT8 W8A8，质量风险高）、低 OC 列拆分、6x16/2x32/4x32、binaryOp/Cast 分配优化）不在此列为已落地。当前生产仍为 HTTP 后端，**未切生产**；与现网 Python/sherpa 对比更快；**`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）**；**N150 五语种回归 3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go。
 
+## 0. 第十四阶段：运行时代码路径开销（非算子特化）
+
+- **位置/触发**：`onnx/observer.go`、`onnx/profiler.go`、`onnx/run_compiled.go`、`onnx/engine.go`；所有 ONNX Session 推理默认生效，无模型名/层名分支。
+- **内容**：移除“默认未启用 Profiler 仍每节点两次 `runtime.ReadMemStats`”的开销。只有活跃观察者才逐节点回调；只有 `AllocStatsObserver.WantsAllocStats()` 为真（启用的 Profiler 或显式要求的观察者）才读 MemStats；未知观察者保持原有行为；默认未启用 Profiler 不触发。对应测试 `onnx/observer_test.go`。
+- **语义/精度影响**：无数值影响；与优化前 Go 输出 bit-identical；maxAbs 仍 3.69921e-6 / 7.74162e-8 / 7.31088e-8。若自定义观察者依赖 `AllocBytes` 且实现了 `WantsAllocStats()` 返回 false，则其 `AllocBytes` 为 0（显式 opt-out 的预期行为）；Profiler.Enable 后仍正常记录 AllocBytes。
+- **证据**：N150 profile 中 `getAllocBytes/ReadMemStats` 由约 0.25s/3 次 TTS（1.87% profile）降为 0；N150 第十四阶段预览 TTS `。` 0.317s、v00 1.257s（RTF≈1.23）、流式 1.379s；ASR 0.825/5.550/18.266s；SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d`。本机 `tts-e2e` 419.0ms、短句 120.9–128.8ms。
+- **修正**：此前“B 方案已到上限”为第十三阶段结论；本轮发现并修复该观察者开销后，B 仍有空间，后续以新 profile 为准；仍不做 INT8/量化/汇编（用户选 B）。
+
 ## 一、通用运行时的目标负载调参（触发条件通用）
 
 这些调参位于通用运行时，但阈值/微内核形状是按目标负载（MeloTTS + SenseVoice）与目标硬件（本机 AMD Zen5 / N150）选出的。**触发条件均为通用属性/形状/构建条件，无模型名或层名分支**；换模型/硬件可能需复测。

@@ -20,6 +20,15 @@
 > 不适合中大规模模型推理，也不适合对高吞吐、低延迟有要求的实际生产场景；<br>
 > 本库不以替代 ONNX Runtime 为目标。
 
+## 最新状态（2026-12-24 第十四阶段）
+
+> 以下历史段落中的“最新”“B 方案已到上限”等为当时记录；当前最新以本块与 [CHANGELOG](docs/CHANGELOG.zh-CN.md) 为准。
+
+- **新发现并修复的真实开销**：N150 profile 发现，默认**未启用**的 Profiler 仍然在每个 ONNX 节点前后调用 `runtime.ReadMemStats`（`getAllocBytes`）；N150 3 次 TTS 合计约 **0.25s CPU / 1.87% profile**，约 **6% 单次时间**。已改为：只有活跃观察者才逐节点回调，且只有 `WantsAllocStats()` 为真（启用的 Profiler / 需要分配统计的观察者）才读 MemStats。改动：`onnx/observer.go`、`onnx/profiler.go`、`onnx/run_compiled.go`、`onnx/engine.go`；测试 `onnx/observer_test.go`。默认未启用的 Profiler 不触发 `ReadMemStats`；启用 Profiler 仍保留 `AllocBytes`；未知观察者保持原有行为，可用 `AllocStatsObserver` 显式关闭。
+- **N150 最新预览（第十四阶段，非生产，已停止）**：SIMD SHA **`30f8f82c…a00353`**、default `b31ce4b6…ff54d`；TTS `。` **0.317s**、v00 **1.257s**（1.022s 音频，**RTF≈1.23，仍约 1.2x 实时，不要写已实时**；上一版 1.317s，约 −4.6%）、流式 **1.379s**（上一版 1.446s）；ASR 2s **0.825s**（RTF 0.412）、13.6s **5.550s**（0.408）、42s **18.266s**（0.435），文本全匹配、FAILURES 0；峰值 RSS **3.361GB**；预览停止、生产 10300/7860/三服务/settings 未变；**未切生产**。**TTS no-go、ASR 当前 no-go 切生产维持**。
+- **本机**：`tts-e2e` v00 **419.0ms**（前 424.5ms）、harness 390–420ms、短句 `。` **120.9–128.8ms**（前 148–153ms）；maxAbs 仍 3.69921e-6 / 7.74162e-8 / 7.31088e-8；与优化前 Go 输出 **bit-identical**；默认+SIMD 全量测试 exit 0（STT 26.38s / 10.00s）、`go vet`/`go build`/`git diff --check` 通过。
+- **B 方案并未完全到上限**：此前“B 已到上限”的结论被本次 N150 profile 修正；已落地常量折叠、同类型 Cast/单输入 Concat、Pad 并行、观察者分配统计门控。是否还有安全收益需继续看 profile；不做 INT8/量化/汇编（用户选 B），生产仍 Python。
+
 ## 本 fork 说明
 
 - **上游项目：** [Kazuhito00/onnx-purego-interpreter](https://github.com/Kazuhito00/onnx-purego-interpreter)

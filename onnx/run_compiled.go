@@ -118,6 +118,10 @@ func (s *Session) executeCompiledPlanDebug(plan *lowering.Plan, arena *lowering.
 }
 
 func (s *Session) executeCompiledInstructions(plan *lowering.Plan, slots []tensor.Tensor, inputBuf []tensor.Tensor, observe bool) error {
+	// 默认未启用的 Profiler 不应让每个节点都付出 time.Now/ReadMemStats 的代价；
+	// 只有 observer 真正活跃时才逐节点回调，且只有明确要求分配统计时才读 MemStats。
+	observe = observe && s.observers.hasActiveObservers()
+	collectAlloc := observe && s.observers.wantsAllocStats()
 	for idx := range plan.Instructions {
 		inst := &plan.Instructions[idx]
 		for i, slot := range inst.InputSlots {
@@ -133,19 +137,19 @@ func (s *Session) executeCompiledInstructions(plan *lowering.Plan, slots []tenso
 		if observe {
 			startExec := NodeExecution{Node: inst.Node, Index: idx, Total: len(plan.Instructions)}
 			s.observers.onNodeStart(startExec)
-			if len(s.observers) > 0 {
-				allocBefore := getAllocBytes()
-				t0 := time.Now()
-				outputs, err = s.executeCompiledInstruction(inst, plan, slots, inputBuf[:inst.NumInputs])
-				elapsed := time.Since(t0)
-				allocAfter := getAllocBytes()
-				finishExec := startExec
-				finishExec.Elapsed = elapsed
-				finishExec.AllocBytes = allocAfter - allocBefore
-				s.observers.onNodeFinish(finishExec, err)
-			} else {
-				outputs, err = s.executeCompiledInstruction(inst, plan, slots, inputBuf[:inst.NumInputs])
+			var allocBefore int64
+			if collectAlloc {
+				allocBefore = getAllocBytes()
 			}
+			t0 := time.Now()
+			outputs, err = s.executeCompiledInstruction(inst, plan, slots, inputBuf[:inst.NumInputs])
+			elapsed := time.Since(t0)
+			finishExec := startExec
+			finishExec.Elapsed = elapsed
+			if collectAlloc {
+				finishExec.AllocBytes = getAllocBytes() - allocBefore
+			}
+			s.observers.onNodeFinish(finishExec, err)
 		} else {
 			outputs, err = s.executeCompiledInstruction(inst, plan, slots, inputBuf[:inst.NumInputs])
 		}

@@ -4,6 +4,15 @@
 
 > 说明：路线图中尚未完成的项目（N150 生产切换/回滚演练、最新默认二进制 `f024f404…` N150 实测、最新二进制 `4eee82f6…` 并发/混合/语料/变体复测、完整单二进制非 WAV 上传、TTS 性能（B 方案已落地：本机 v00 完整 417.6ms；第十三阶段 B 扩展 worker 池/K=11/7 全展开未达保留阈值、已全部回滚，无新代码/新二进制，B 方案已到上限、安全小优化预期 <1–2%；N150 最新仍 `4eee82f6…`，v00 1.317s、仍约 1.3x 实时，不要写已实时；不做 INT8/量化/汇编）、剩余非 same-shape binary（2.6ms/0.6% 未改）/共享 bias 广播（已做，剩余 A 广播受寄存器限制）、长音频分段生产化（fp32 长音频分段评估等）、SIMD P1/完整接线、opset 18 P1 剩余项）不在此列为已交付；当前状态以 [README.md](../README.md) 的“当前进展”为准。本文档不替代发布说明，功能可用性以对应代码与测试为准。目标模型/硬件特化与调参登记见 [docs/MODEL_SPECIALIZATIONS.zh-CN.md](MODEL_SPECIALIZATIONS.zh-CN.md)；MeloTTS 模型图/量化可行性分析见 [docs/TTS_GRAPH_ANALYSIS.zh-CN.md](TTS_GRAPH_ANALYSIS.zh-CN.md)。当前与现网 Python/sherpa 同模型对比均更快；`开放时间` vs `开饭时间` 已核实为 FunASR PyTorch vs sherpa-onnx ONNX 管线差异，不是 Go 前端/int8 bug（[QA.md](../stt/sensevoice/QA.md)）；**N150 五语种回归（更早 `511a91c9…`）3/7 相同、4/7 不同，ASR 当前建议 no-go 切生产**（仅强需求去 Python/PyTorch 依赖时以 `http TTS + go ASR` 非关键小流量灰度、保留 FunASR 回滚）；TTS no-go；不整体切双 go；未切生产、未做生产切换/回滚演练。
 
+## 2026-12-24（第十四阶段：移除默认未启用 Profiler 的逐节点 MemStats 开销）
+
+- **问题（N150 profile 实测）**：`NewSessionWithOptions` 总是把未启用的 `Profiler` 注册到观察者列表，`runCompiled` 固定 `observe=true`，导致每个节点两次 `getAllocBytes()` → `runtime.ReadMemStats`；N150 3 次 TTS 合计约 0.25s CPU、占 profile 1.87%，约 6% 单次时间；实际推理未启用任何 profiler。
+- **修复**：`onnx/observer.go` 新增可选接口 `AllocStatsObserver`（`WantsAllocStats() bool`）、`observerList.hasActiveObservers()`/`wantsAllocStats()`；`onnx/profiler.go` 的 `Profiler.WantsAllocStats()` 仅在启用时返回 true；`onnx/run_compiled.go` 与 `onnx/engine.go` 只有活跃观察者才逐节点回调，只有需要分配统计时才读取 MemStats。默认未启用 Profiler 不触发；启用 Profiler 仍记录 `AllocBytes`；未知观察者保持原行为，可用 `AllocStatsObserver` 显式关闭。新增 `onnx/observer_test.go`。
+- **验证**：默认+SIMD 全量测试 exit 0（STT 26.38s / 10.00s）；`go vet ./...`、`go build ./...`、`git diff --check` 通过；`tts-e2e` v00 419.0ms、harness 390–420ms、短句 120.9–128.8ms；与优化前 Go 输出 **bit-identical**、ORT maxAbs 仍 3.69921e-6。N150 新 profile 中 `getAllocBytes/ReadMemStats` 为 0。
+- **N150 第十四阶段预览（新二进制，已停止，未切生产）**：SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d`；TTS `。` 0.317s、v00 1.257s（RTF≈1.23，仍约 1.2x 实时）、流式 1.379s；ASR 0.825/5.550/18.266s；文本全匹配、FAILURES 0、峰值 RSS 3.361GB；上一版 `4eee82f6…`：TTS 0.424/1.317/1.446s、ASR 0.903/5.823/19.298s。预览停止、生产 10300/7860/三服务/settings 未变；TTS no-go、ASR 当前 no-go 切生产维持。
+- **修正**：此前“B 方案已到上限”为第十三阶段结论；本轮在 N150 profile 发现观察者热路径开销并落地，B 仍有挖掘空间，后续以新 profile 为准。
+
+
 ## 2026-12-24（第十三阶段收尾：B 扩展失败实验已回滚；无新代码/新二进制；B 方案到上限）
 
 ### B 扩展实测（未保留；已全部回滚；无新代码/新二进制；HEAD `a57ed14`）

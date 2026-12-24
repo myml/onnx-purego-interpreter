@@ -55,7 +55,47 @@ type Observer interface {
 	OnRunFinish(info RunInfo, err error)
 }
 
+// AllocStatsObserver 是可选接口：实现并返回 false 的观察者可以明确表示不需要
+// AllocBytes，从而跳过 runtime.MemStats 读取。未实现该接口的观察者保持原有行为
+// （需要 AllocBytes）；默认未启用的 Profiler 会返回 false。
+type AllocStatsObserver interface {
+	WantsAllocStats() bool
+}
+
 type observerList []Observer
+
+// hasActiveObservers 报告是否存在需要节点事件的观察者；默认未启用的 Profiler 不算。
+func (l observerList) hasActiveObservers() bool {
+	for _, o := range l {
+		if p, ok := o.(*Profiler); ok && !p.IsEnabled() {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// wantsAllocStats 报告是否需要在节点前后读取 runtime.MemStats。默认未启用的
+// Profiler 不触发；未知观察者保持原有行为（视为需要）；实现 AllocStatsObserver
+// 且返回 false 的观察者可显式关闭。
+func (l observerList) wantsAllocStats() bool {
+	for _, o := range l {
+		if p, ok := o.(*Profiler); ok {
+			if p.IsEnabled() {
+				return true
+			}
+			continue
+		}
+		if a, ok := o.(AllocStatsObserver); ok {
+			if a.WantsAllocStats() {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
+}
 
 func (l observerList) onRunStart(info RunInfo) {
 	for _, o := range l {

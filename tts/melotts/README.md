@@ -4,6 +4,8 @@
 不依赖 cgo、OpenFST C++、Python、jieba、BERT 或拼音库。ONNX 推理复用本仓库的
 `onnx`/`tensor` 包。
 
+> **最新（2026-12-24 第十四阶段）**：移除默认未启用 Profiler 的逐节点 `runtime.ReadMemStats` 开销后，本机 `tts-e2e` v00 **419.0ms**、harness 390–420ms、短句 `。` **120.9–128.8ms**；N150 预览 TTS `。` **0.317s**、v00 **1.257s（RTF≈1.23，仍约 1.2x 实时）**、流式 1.379s；ASR 0.825/5.550/18.266s；maxAbs 仍 3.69921e-6 / 7.74162e-8 / 7.31088e-8，与优化前 Go 输出 **bit-identical**；SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d`；预览已停止、未切生产；TTS no-go、ASR 当前 no-go 维持。此前“B 已到上限”为第十三阶段结论，本轮 N150 profile 发现观察者开销，已修正；详见 CHANGELOG/MODEL_SPECIALIZATIONS。仍不做 INT8/量化/汇编（用户选 B）。
+
 当前实现与 sherpa-onnx 2.0.4（N150 `/opt/light-tts/melo-tts-api/app.py` 的配置）对齐：
 
 | 参数 | 默认值 |

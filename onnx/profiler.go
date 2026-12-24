@@ -54,6 +54,9 @@ func (p *Profiler) Disable() { p.enabled = false }
 // プロファイリングが有効かどうかを返す。
 func (p *Profiler) IsEnabled() bool { return p.enabled }
 
+// WantsAllocStats 报告当前是否启用逐节点分配字节统计；只有启用时才读取 MemStats。
+func (p *Profiler) WantsAllocStats() bool { return p != nil && p.IsEnabled() }
+
 // Reset clears all collected data.
 // 収集済みの全データをクリアする。
 func (p *Profiler) Reset() {

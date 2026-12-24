@@ -471,17 +471,22 @@ func (s *Session) run(inputs map[string]tensor.Tensor) (map[string]tensor.Tensor
 
 		var outputs []tensor.Tensor
 		var err error
-		startExec := NodeExecution{Node: node, Index: idx, Total: len(s.order)}
-		s.observers.onNodeStart(startExec)
-		if len(s.observers) > 0 {
-			allocBefore := getAllocBytes()
+		if s.observers.hasActiveObservers() {
+			startExec := NodeExecution{Node: node, Index: idx, Total: len(s.order)}
+			s.observers.onNodeStart(startExec)
+			collectAlloc := s.observers.wantsAllocStats()
+			var allocBefore int64
+			if collectAlloc {
+				allocBefore = getAllocBytes()
+			}
 			t0 := time.Now()
 			outputs, err = s.executeNode(ctx, node, nodeInputs)
 			elapsed := time.Since(t0)
-			allocAfter := getAllocBytes()
 			finishExec := startExec
 			finishExec.Elapsed = elapsed
-			finishExec.AllocBytes = allocAfter - allocBefore
+			if collectAlloc {
+				finishExec.AllocBytes = getAllocBytes() - allocBefore
+			}
 			s.observers.onNodeFinish(finishExec, err)
 		} else {
 			outputs, err = s.executeNode(ctx, node, nodeInputs)

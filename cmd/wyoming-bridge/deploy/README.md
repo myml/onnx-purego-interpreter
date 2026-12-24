@@ -7,6 +7,8 @@
 > 上传二进制/int8 模型/VAD 到新目录，实测后已停止预览进程；**未改生产 `/root/n150/wyoming-bridge`、
 > 生产 unit/端口/settings，未切生产**。预览结果见 §5.1。生产切换前仍需评估性能/验收。
 
+> **最新（2026-12-24 第十四阶段）**：新 SIMD `30f8f82c…a00353`、default `b31ce4b6…ff54d` 完成非生产预览（11300/17860、独立 settings、`GOMEMLIMIT=3GiB GOMAXPROCS=4`；已停止）：TTS `。` **0.317s**、v00 **1.257s（RTF≈1.23，仍约 1.2x 实时）**、流式 **1.379s**；ASR 2s **0.825s**、13.6s **5.550s**、42s **18.266s**（RTF≈0.41–0.44），文本全匹配、FAILURES 0、峰值 RSS 3.361GB；生产 10300/7860、三服务、settings 未变；未切生产；TTS no-go、ASR 当前 no-go 维持。上一版 `4eee82f6…`（第十三阶段前）TTS 0.424/1.317/1.446s、ASR 0.903/5.823/19.298s。本轮修复默认未启用 Profiler 的逐节点 `ReadMemStats` 开销（见 CHANGELOG/MODEL）；本机 `tts-e2e` 419.0ms、短句 120.9–128.8ms；与优化前 bit-identical。此前“B 已到上限”为当时结论，已修正；仍不做 INT8/量化/汇编（用户选 B）。
+
 ## 1. N150 只读核查事实（2026-12-24，供决策）
 
 - 主机：`speech-test`（4 核 Intel N150，AVX2/FMA，无 AVX512）；内存 **8192MB**（约 6721MB
